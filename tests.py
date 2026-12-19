@@ -1,0 +1,50 @@
+import unittest, os, tempfile
+from core import *
+
+
+class Check(unittest.TestCase):
+    def setUp(self):
+        os.environ["SS_FILE"] = ":memory:"
+        self.db = DB()
+        self.db.seed()
+
+    def test_delay(self):
+        b = analyse(self.db, "PO-104", 7)
+        self.assertEqual((b["cut"], b["gap"], b["offers"][0]["score"]), (4, 1500, 60))
+
+    def test_exclude(self):
+        self.assertEqual(
+            len([r for r in analyse(self.db, "PO-104", 7)["offers"] if r["reason"]]), 2
+        )
+
+    def test_missing(self):
+        self.assertEqual(analyse(self.db, "PO-106", 5)["offers"], [])
+
+    def test_escalate(self):
+        self.assertEqual(analyse(self.db, "PO-105", 6)["state"], "Escalated")
+
+    def test_incomplete(self):
+        self.assertIsNone(extract("delayed", "", "")[1])
+
+    def test_partial(self):
+        self.assertEqual(analyse(self.db, "PO-104", 7, 1000)["gap"], 0)
+
+    def test_tie(self):
+        self.db.q("update ss_offers set lead=1,price=210 where sku='CJ'")
+        self.assertEqual(analyse(self.db, "PO-104", 7)["offers"][0]["id"], "CJ1")
+
+    def test_pref(self):
+        self.assertEqual(
+            analyse(self.db, "PO-104", 7)["offers"][0]["channel"], "WhatsApp"
+        )
+
+    def test_stale(self):
+        with self.assertRaises(ValueError):
+            self.db.save("SS-401", 2, "Approved", {}, "approve", "test")
+
+    def test_log(self):
+        self.assertEqual(len(self.db.rows("select * from ss_log")), 4)
+
+
+if __name__ == "__main__":
+    unittest.main()

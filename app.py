@@ -1,0 +1,565 @@
+import streamlit as st
+from core import *
+from html import escape as e
+import hashlib, hmac
+
+st.set_page_config(
+    page_title="SupplyShield AI • Procurement", layout="wide", page_icon="◈"
+)
+st.html("<style>" + Path("style.css").read_text() + "</style>")
+S = st.session_state
+
+
+def setting(k, default=""):
+    try:
+        return st.secrets.get(k, os.getenv(k, default))
+    except Exception:
+        return os.getenv(k, default)
+
+
+key = setting("GROQ_API_KEY")
+model = setting("GROQ_MODEL", "llama-3.3-70b-versatile")
+url = setting("DATABASE_URL")
+pw = setting("MANAGER_PASSWORD")
+if pw and not S.get("signed"):
+    st.title("SupplyShield AI")
+    password = st.text_input("Manager password", type="password")
+    if st.button("Open workspace"):
+        if hmac.compare_digest(password.encode(), pw.encode()):
+            S.signed = True
+            st.rerun()
+        st.error("Incorrect password")
+    st.stop()
+db = DB(url)
+if "init" not in S:
+    db.seed()
+    S.init = True
+S.setdefault("page", "Overview")
+
+
+def go(page, id=None):
+    S.page = page
+    if id:
+        S.id = id
+    st.rerun()
+
+
+def label(t):
+    st.html('<div class="kicker">' + e(t) + "</div>")
+
+
+def head(t, sub):
+    label("Procurement   /   " + sub)
+    st.title(t)
+
+
+def panel(t, w=False):
+    st.html(f'<div class="panel {"warn" if w else ""}">{t}</div>')
+
+
+def badge(s):
+    return f'<span class="pill {s}">{s}</span>'
+
+
+def tiles(items):
+    for col, (name, val, sub) in zip(st.columns(len(items)), items):
+        col.html(f'<div class="tile">{name}<b>{val}</b>{sub}</div>')
+
+
+def save(c, state, b, event):
+    try:
+        db.save(c["id"], c["version"], state, b, event, "Manager")
+    except ValueError as ex:
+        st.error(str(ex))
+        st.stop()
+    st.rerun()
+
+
+cases = [
+    dict(x, b=json.loads(x["payload"]))
+    for x in db.rows("select * from ss_cases order by updated desc,id")
+]
+with st.sidebar:
+    st.html(
+        '<div class="logo"><span style="background:#98e1be;color:#103832!important;border-radius:8px;padding:2px 8px">S</span><svg width="32" height="36" viewBox="0 0 32 36"><path fill="#8adeb9" d="M1 5L16 0L31 5V18L16 35L1 18Z"/><path fill="#102f32" d="M6 10L25 5V11L6 16ZM9 19L24 15L16 26Z"/></svg>SupplyShield</div>'
+    )
+    for name, icon in [
+        ("Overview", "space_dashboard"),
+        ("Disruptions", "warning"),
+        ("Approvals", "task_alt"),
+        ("Inventory", "inventory_2"),
+        ("Suppliers", "storefront"),
+        ("Orders", "receipt_long"),
+        ("Audit log", "history"),
+    ]:
+        if name in ["Overview", "Inventory"]:
+            st.html(
+                '<div class="navtitle">'
+                + ("Workspace" if name == "Overview" else "Records")
+                + "</div>"
+            )
+        if st.button(
+            name,
+            icon=f":material/{icon}:",
+            width="stretch",
+            type="primary" if S.page == name else "secondary",
+        ):
+            go(name)
+    st.divider()
+    st.caption("Lahore • Demo mill 01")
+    st.caption("19 Dec 2026 · Sample data")
+    st.caption(
+        ("Groq configured" if key else "Local rules • AI offline")
+        + "  /  "
+        + ("Postgres" if url else "SQLite")
+    )
+    if pw and st.button("Sign out"):
+        S.clear()
+        st.rerun()
+
+
+def newbtn():
+    if st.button(
+        "Report disruption", icon=":material/add:", type="primary", width="stretch"
+    ):
+        go("Report")
+
+
+def queue(items):
+    if not items:
+        st.info("No cases in this view.")
+        return
+    with st.container(border=True, key="queue"):
+        widths = [3, 2, 1.5, 1.6, 1.4, 1]
+        for col, h in zip(
+            st.columns(widths),
+            ["Material / Case", "Supplier", "Shortfall", "Stockout", "Status", ""],
+        ):
+            col.caption(h)
+        for c in items:
+            b = c["b"]
+            st.divider()
+            vals = [
+                f"<strong>{e(b['material'])}</strong><br><span class=small>{c['id']} · {b['po']}</span>",
+                e(b["vendor"]),
+                f"{b['gap']:,} {b['unit']}",
+                day(b["cut"])[:6] if b["gap"] else "—",
+                badge(c["status"]),
+            ]
+            cols = st.columns(widths, vertical_alignment="center")
+            for col, v in zip(cols, vals):
+                col.html("<div class=row>" + v + "</div>")
+            if cols[-1].button("View", key=c["id"]):
+                go("Case", c["id"])
+
+
+if S.page in ["Overview", "Disruptions", "Approvals"]:
+    a, bcol = st.columns([4, 1], vertical_alignment="center")
+    with a:
+        head(
+            "Supply overview" if S.page == "Overview" else S.page, "Textiles & garments"
+        )
+    with bcol:
+        newbtn()
+    review = [c for c in cases if c["status"] == "Review"]
+    esc = [c for c in cases if c["status"] == "Escalated"]
+    if S.page == "Overview":
+        tiles(
+            [
+                ("Open disruptions", len(review) + len(esc), "Across purchase orders"),
+                ("Pending approval", len(review), "Recovery plans ready"),
+                ("Escalated", len(esc), "Manager action required"),
+                (
+                    "Approved",
+                    sum(c["status"] == "Approved" for c in cases),
+                    "Purchasing decisions",
+                ),
+            ]
+        )
+        st.subheader("Action queue")
+        queue(sorted(review + esc, key=lambda c: c["b"]["cut"]))
+        st.subheader("Material coverage")
+        st.caption(
+            "Current stock at daily usage • 10-day scale • inbound deliveries excluded"
+        )
+        with st.container(border=True):
+            for r in db.rows("select * from ss_items order by stock*1.0/usage_day"):
+                n = r["stock"] / r["usage_day"]
+                color = "#c17b40" if n < 4 else "#319581"
+                st.html(
+                    f"""<div style="display:grid;grid-template-columns:32% 1fr 18%;align-items:center;font-size:14px">{r['material']}<div style="background:#e4ebe8;height:8px;border-radius:8px"><div style="background:{color};width:{min(n*10,100)}%;height:8px;border-radius:8px"></div></div><span style="text-align:right">{n:g} days</span></div>"""
+                )
+    else:
+        status = (
+            st.selectbox(
+                "Filter status",
+                [
+                    "All",
+                    "Review",
+                    "Escalated",
+                    "Approved",
+                    "Rejected",
+                    "Monitor",
+                    "Resolved",
+                ],
+            )
+            if S.page == "Disruptions"
+            else "Review"
+        )
+        queue([c for c in cases if status == "All" or c["status"] == status])
+elif S.page == "Report":
+    head("Report disruption", "New case")
+    orders = {
+        r["po"]: r
+        for r in db.rows("select * from ss_orders join ss_items using(sku) order by po")
+    }
+    po = st.selectbox(
+        "Purchase order",
+        sorted(orders, reverse=True),
+        format_func=lambda k: f"{k}  /  {orders[k]['material']}  /  {orders[k]['vendor']}",
+    )
+    o = orders[po]
+    st.caption(f"Original receipt • {o['qty']:,} {o['unit']} due {day(o['due'])}")
+    origin = st.radio(
+        "Source", ["WhatsApp", "Email", "Call summary", "Manual"], horizontal=True
+    )
+    msg = st.text_area(
+        "Supplier notice • remove personal details before AI analysis",
+        f"{po}: Our {o['qty']:,} {o['unit']} shipment will be delayed by 7 days.",
+        key="message" + po,
+    )
+    token = hashlib.sha256((po + msg).encode()).hexdigest()[:12]
+    if st.button("Extract details", icon=":material/text_snippet:"):
+        ref, days, q, live = extract(msg, key, model)
+        S["d" + token] = days if days and 0 < days <= 60 else None
+        S["q" + token] = q if q and 0 < q <= o["qty"] else None
+        S["hint" + token] = (ref, live)
+    ref, live = S.get("hint" + token, ("", False))
+    if ref and ref != po:
+        st.error("Order mismatch. Select the order in the message.")
+        st.stop()
+    if "hint" + token in S:
+        st.caption(
+            "Groq assisted • confirm values below"
+            if live
+            else "Local extraction • fill missing values manually"
+        )
+    a, bcol = st.columns(2)
+    delay = a.number_input(
+        "Additional delay (days)", 1, 60, value=None, key="d" + token
+    )
+    qty = bcol.number_input(
+        "Delayed quantity (" + o["unit"] + ")", 1, o["qty"], value=None, key="q" + token
+    )
+    if delay:
+        st.write("Revised receipt • " + day(delay + o["due"]))
+    conflict = next(
+        (
+            c
+            for c in cases
+            if c["po"] == po
+            and c["status"] in ["Review", "Escalated", "Approved", "Monitor"]
+        ),
+        None,
+    )
+    if conflict:
+        st.warning(
+            "This order already has a case. Review it before logging another disruption."
+        )
+        if st.button("Open " + conflict["id"]):
+            go("Case", conflict["id"])
+    elif st.button("Confirm and analyse", type="primary", disabled=not (delay and qty)):
+        body = analyse(db, po, delay, qty)
+        body.update(source=origin, notice_hash=token)
+        id = "SS-" + uuid.uuid4().hex[:6].upper()
+        db.save(id, 0, body["state"], body, "Confirmed input and analysis", "Manager")
+        go("Case", id)
+elif S.page == "Case":
+    c = db.case(S.id)
+    b = c["body"]
+    status = c["status"]
+    tag = c["id"] + str(c["version"])
+    if st.button("Back to queue", icon=":material/arrow_back:"):
+        go("Overview")
+    head(b["material"], c["id"] + "   /   " + b["po"])
+    st.html(
+        badge(status)
+        + " &nbsp; "
+        + e(b["vendor"])
+        + f" · {b['late_qty']:,} {b['unit']} delayed by {b['delay']} days · revised receipt {day(b['due']+b['delay'])}"
+    )
+    tiles(
+        [
+            ("Usable stock", f"{b['stock']:,}", b["unit"]),
+            (
+                "First shortage",
+                day(b["cut"])[:6] if b["gap"] else "None",
+                "Before daily consumption",
+            ),
+            ("Emergency need", f"{b['gap']:,}", b["unit"]),
+            (
+                "Orders at risk",
+                len(b["affected"]),
+                ", ".join(b["affected"]) or "No orders affected",
+            ),
+        ]
+    )
+    with st.expander("Projected stock balance"):
+        st.bar_chart(
+            pd.DataFrame(
+                {
+                    "Date": [day(i)[:6] for i in range(len(b["path"]))],
+                    "Balance": b["path"],
+                }
+            ).set_index("Date"),
+            color="#247566",
+            height=180,
+        )
+        st.caption(
+            "Daily closing balance, including revised receipt. Negative values represent unmet demand."
+        )
+    if status == "Monitor":
+        st.success("Stock covers this delay. No emergency purchase required.")
+        st.stop()
+    if status == "Escalated":
+        panel(b["reason"], True)
+    eligible = [r for r in b["offers"] if "score" in r]
+    if eligible:
+        best = eligible[0]
+        panel(
+            f"<b>Recommended · {e(best['vendor'])}</b> &nbsp; {money(best['total'])} for {best['buy']:,} {b['unit']}<br>Arrives {day(best['lead'])} before consumption on {day(b['cut'])}. Highest eligible score at {b['weight']}% cost and {100-b['weight']}% speed."
+        )
+    if b["offers"]:
+        st.subheader("Supplier comparison")
+        st.dataframe(
+            [
+                {
+                    "Supplier": r["vendor"],
+                    "Capacity": r["capacity"],
+                    "Minimum": r["moq"],
+                    "Arrival": day(r["lead"])[:6],
+                    "Total": money(r["total"]),
+                    "Score / exclusion": (
+                        f"{r['score']:.1f} / 100" if "score" in r else r["reason"]
+                    ),
+                }
+                for r in b["offers"]
+            ],
+            hide_index=True,
+            width="stretch",
+        )
+        st.caption(
+            "Total includes freight and minimum quantities. Capacity and quote validity checked as of 19 Dec 2026."
+        )
+    if status == "Escalated":
+        if st.button("Recheck supplier list"):
+            fresh = analyse(db, b["po"], b["delay"], b["late_qty"])
+            save(c, fresh["state"], fresh, "Rechecked offers")
+        if st.button("Add confirmed supplier"):
+            go("Suppliers", c["id"])
+        note = st.text_input(
+            "Manual resolution • record supplier, quantity, date and evidence"
+        )
+        if st.button("Record manual resolution", disabled=not note.strip()):
+            b["resolution"] = note
+            save(c, "Resolved", b, "Manual arrangement")
+    elif status == "Review":
+        st.subheader("Manager review")
+        r = st.selectbox(
+            "Selected offer",
+            eligible,
+            index=next(
+                (i for i, x in enumerate(eligible) if x == b.get("selected")), 0
+            ),
+            format_func=lambda x: x["vendor"] + " • " + money(x["total"]),
+            key=tag,
+        )
+        src = retrieve(r, "minimum shipment delivery confirmation")
+        if url and setting("VECTOR_SEARCH") == "on":
+            @st.cache_resource
+            def encoder():
+                from sentence_transformers import SentenceTransformer
+                return SentenceTransformer("sentence-transformers/all-MiniLM-L6-v2")
+            try:
+                src = vector_terms(db, r, "minimum shipment delivery confirmation", encoder())
+            except Exception:
+                db.c.rollback()
+                st.caption("Semantic search unavailable • using local text retrieval")
+        st.caption("Terms • " + r["id"] + " / " + src)
+        with st.expander("Review full source terms"):
+            st.text(r["terms"])
+        if key and st.button("Explain with Groq"):
+            result = groq(
+                key,
+                model,
+                "Return JSON with key explanation. Summarise these terms in one sentence. Do not add numbers, names or commitments.",
+                src,
+            )
+            st.info(
+                result.get("explanation")
+                or "Groq unavailable. Use the verified terms above."
+            )
+        channels = ["WhatsApp", "Phone", "SMS", "Email", "WhatsApp voice note"]
+        channel = st.selectbox(
+            "Supplier preference • " + r["channel"],
+            channels,
+            index=channels.index(r["channel"]),
+            key=tag + r["id"],
+        )
+        lang = st.selectbox(
+            "Language",
+            ["English", "Roman Urdu", "Urdu"],
+            index=["English", "Roman Urdu", "Urdu"].index(r["lang"]),
+        )
+        amount = f"{r['buy']:,} {b['unit']}"
+        arrival = day(r["lead"])
+        name = b["material"]
+        default = {
+            "English": f"Please confirm availability of {amount} of {name} by {arrival} for {money(r['total'])} including freight.",
+            "Roman Urdu": f"Salam, kya aap {amount} {name} ki delivery {arrival} tak kar sakte hain? Delivery samait {money(r['total'])} confirm kar dein.",
+            "Urdu": f"السلام علیکم، کیا آپ {amount} {name} کی ترسیل {arrival} تک کر سکتے ہیں؟ کرایہ سمیت {money(r['total'])} کی تصدیق کر دیں۔",
+        }[lang]
+        if b.get("selected") == r and b.get("language") == lang:
+            default = b["draft"]
+        draft = st.text_area(
+            (
+                "Call / voice script"
+                if channel in ["Phone", "WhatsApp voice note"]
+                else "Supplier message"
+            ),
+            default,
+            key=tag + r["id"] + lang,
+        )
+        internal = f"{c['id']} | {b['po']} | Shortage {b['gap']} {b['unit']} | {r['vendor']} · {amount} · {arrival} · {money(r['total'])}"
+        st.caption("Internal update • " + internal)
+        reason = st.text_input(
+            "Reason for rejection or change of offer / channel", key="reason" + tag
+        )
+        changed = r != best or channel != r["channel"]
+        b.update(
+            selected=r,
+            channel=channel,
+            language=lang,
+            draft=draft,
+            internal=internal,
+            decision_note=reason,
+        )
+        a, bc = st.columns(2)
+        if a.button(
+            "Approve purchase request",
+            type="primary",
+            disabled=not draft.strip() or (changed and not reason.strip()),
+        ):
+            fresh = analyse(db, b["po"], b["delay"], b["late_qty"])
+            if fresh["offers"] != b["offers"] or b["gap"] != fresh["gap"]:
+                save(c, fresh["state"], fresh, "Terms changed • review again")
+            save(c, "Approved", b, "Approved draft")
+        if bc.button("Reject", disabled=not reason.strip()):
+            save(c, "Rejected", b, "Rejected with reason")
+    elif status == "Approved":
+        st.subheader("Approved purchase request")
+        st.text(b["internal"])
+        st.text(b["channel"] + " • " + b["draft"])
+        if b.get("simulation"):
+            st.success("Simulation recorded. No message was sent.")
+        else:
+            st.download_button(
+                "Download purchase request",
+                f"PURCHASE REQUEST • {c['id']}\n{b['material']}\n{b['internal']}\n{b['draft']}",
+                c["id"] + ".txt",
+            )
+            if st.button("Simulate handoff", type="primary"):
+                db.release(c["id"], c["version"])
+                st.rerun()
+            if st.button("Reopen for editing • void approval"):
+                save(c, "Review", b, "Approval revoked")
+    else:
+        st.write(b.get("resolution") or b.get("decision_note"))
+elif S.page == "Audit log":
+    head("Audit log", "Decision history")
+    for row in db.rows("select * from ss_log order by stamp desc,version desc"):
+        with st.expander(
+            f"{row['case_id']}   /   v{row['version']}   •   {row['event']}   •   {row['stamp'][:19]} UTC"
+        ):
+            st.write("Actor • " + row["actor"])
+            st.json(json.loads(row["snapshot"]), expanded=False)
+else:
+    head(S.page, "Records")
+    if S.page == "Inventory":
+        st.dataframe(
+            db.rows("select * from ss_items"), hide_index=True, width="stretch"
+        )
+        st.caption(
+            "Stock and daily use are in the material unit. Use one SKU per case."
+        )
+    elif S.page == "Orders":
+        st.subheader("Incoming purchase orders")
+        st.dataframe(
+            [dict(r, due=day(r["due"])) for r in db.rows("select * from ss_orders")],
+            hide_index=True,
+            width="stretch",
+        )
+        st.subheader("Customer demand")
+        st.dataframe(
+            [
+                dict(r, start_day=day(r["start_day"]), end_day=day(r["end_day"] - 1))
+                for r in db.rows("select * from ss_demand")
+            ],
+            hide_index=True,
+            width="stretch",
+        )
+    else:
+        skus = [x["sku"] for x in db.rows("select sku from ss_items order by sku")]
+        sku = st.selectbox(
+            "Material SKU",
+            skus,
+            index=skus.index(db.case(S.id)["body"]["sku"]) if S.get("id") else 0,
+        )
+        st.dataframe(
+            db.rows("select * from ss_offers where sku=?", sku),
+            hide_index=True,
+            width="stretch",
+        )
+        with st.form("offer"):
+            st.subheader("Add a confirmed offer")
+            vendor = st.text_input("Approved supplier name")
+            a, bc, cc = st.columns(3)
+            price = a.number_input("Unit price (PKR)", 1, 1000000, 210)
+            cap = bc.number_input("Available quantity", 1, 10000000, 3000)
+            lead = cc.number_input("Delivery days", 0, 90, 1)
+            freight = a.number_input("Freight (PKR)", 0, 1000000, 500)
+            moq = bc.number_input("Minimum quantity", 1, 100000, 100)
+            valid = cc.number_input("Quote valid for days", 1, 90, 2)
+            ch = st.selectbox(
+                "Preferred contact",
+                ["WhatsApp", "Phone", "Email", "SMS", "WhatsApp voice note"],
+            )
+            lang = st.selectbox("Preferred language", ["Roman Urdu", "Urdu", "English"])
+            terms = st.text_area("Verified terms")
+            ok = st.checkbox(
+                "I verified the supplier, specification, channel and capacity."
+            )
+            if st.form_submit_button("Save offer"):
+                if ok and vendor.strip() and terms.strip():
+                    db.add(
+                        "offers",
+                        uuid.uuid4().hex[:8],
+                        sku,
+                        vendor,
+                        price,
+                        freight,
+                        moq,
+                        cap,
+                        lead,
+                        valid,
+                        1,
+                        ch,
+                        lang,
+                        terms,
+                    )
+                    db.c.commit()
+                    if S.get("id"):
+                        go("Case", S.id)
+                    st.rerun()
+                else:
+                    st.error("Enter supplier and terms, then verify the offer.")
