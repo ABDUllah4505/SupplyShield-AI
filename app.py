@@ -193,9 +193,62 @@ if S.page=="Production projects":
 if S.page=="System checks":
     head("System checks","Readiness")
     st.caption("No purchases or supplier messages. Local fixtures are isolated. Groq checks use synthetic text and up to two retries.")
+    health = database_health(db)
+    st.write("Workspace storage", health["backend"])
+    if db.pg:
+        if health["missing_tables"]:
+            st.error("Missing Supabase tables: " + ", ".join(health["missing_tables"]))
+        st.write("Supabase core tables", "Ready" if health["tables_ready"] else "Incomplete")
+        st.write("pgvector extension schema", health["pgvector_schema"] or "Not installed")
+        st.write("pgvector semantic table", "Ready" if health["semantic_table"] else "Missing")
+        if not health["pgvector_extension"] or not health["semantic_table"]:
+            st.warning("Relational storage is separate from semantic retrieval; pgvector is not fully ready.")
+        if setting("MIGRATE_DATABASE", "off").lower() == "on":
+            if st.button("Retry idempotent Supabase setup"):
+                try:
+                    S.db_migration_report = migrate_postgres(db)
+                    db.seed()
+                    health = database_health(db)
+                except Exception as exc:
+                    db.c.rollback()
+                    code = getattr(exc, "sqlstate", None) or type(exc).__name__
+                    S.db_migration_message = "Supabase setup failed (" + code + "). Check database permissions."
+                else:
+                    if health["semantic_table"]:
+                        S.db_migration_message = "Supabase schema and pgvector table are ready."
+                    else:
+                        code = S.db_migration_report.get("vector_error") or "vector unavailable"
+                        S.db_migration_message = "Relational setup completed; pgvector setup failed (" + code + ")."
+        if S.get("db_migration_message"):
+            if "failed" in S.db_migration_message.lower():
+                st.error(S.db_migration_message)
+            else:
+                st.success(S.db_migration_message)
+        if (
+            health["pgvector_extension"]
+            and health["semantic_table"]
+            and setting("VECTOR_SEARCH") == "on"
+            and st.button("Test live semantic retrieval")
+        ):
+            offers = db.rows("SELECT * FROM ss_offers ORDER BY id LIMIT 1")
+            try:
+                if not offers:
+                    raise ValueError("No supplier terms are available to test.")
+                retrieved = vector_terms(
+                    db, offers[0], "minimum shipment delivery confirmation",
+                    sentence_encoder(),
+                )
+                S.semantic_test_result = True
+                st.success("Semantic retrieval returned source text.")
+                st.caption(retrieved)
+            except Exception as exc:
+                db.c.rollback()
+                S.semantic_test_result = False
+                st.error("Semantic retrieval failed (" + (getattr(exc, "sqlstate", None) or type(exc).__name__) + ").")
+    else:
+        st.info("Supabase checks are not run while using SQLite.")
     if st.button("Run checks",type="primary"):
         results=diagnostics()
-        health=database_health(db)
         results["Storage connection"] = health["connected"]
         if db.pg:
             results["Supabase core tables"] = health["tables_ready"]
@@ -203,52 +256,8 @@ if S.page=="System checks":
             results["pgvector semantic table"] = health["semantic_table"]
         st.subheader(f"{sum(results.values())} / {len(results)} checks passed")
         st.caption("These check program logic, not expert agreement.")
-        st.write("Workspace storage", health["backend"])
-        if db.pg:
-            if health["missing_tables"]:
-                st.error("Missing Supabase tables: " + ", ".join(health["missing_tables"]))
-            if not health["pgvector_extension"] or not health["semantic_table"]:
-                st.warning("Relational storage is separate from semantic retrieval; pgvector is not fully ready.")
-            st.write("pgvector extension schema", health["pgvector_schema"] or "Not installed")
-            if setting("MIGRATE_DATABASE", "off").lower() == "on":
-                if st.button("Retry idempotent Supabase setup"):
-                    try:
-                        S.db_migration_report = migrate_postgres(db)
-                        db.seed()
-                    except Exception as exc:
-                        db.c.rollback()
-                        code = getattr(exc, "sqlstate", None) or type(exc).__name__
-                        st.error("Supabase setup failed (" + code + "). Check database permissions.")
-                    else:
-                        if S.db_migration_report.get("vector"):
-                            st.success("Supabase schema and pgvector table are ready.")
-                        else:
-                            code = S.db_migration_report.get("vector_error") or "vector unavailable"
-                            st.warning("Relational setup completed; pgvector setup failed (" + code + ").")
-                        st.rerun()
-            if (
-                health["pgvector_extension"]
-                and health["semantic_table"]
-                and setting("VECTOR_SEARCH") == "on"
-                and st.button("Test live semantic retrieval")
-            ):
-                offers = db.rows("SELECT * FROM ss_offers ORDER BY id LIMIT 1")
-                try:
-                    if not offers:
-                        raise ValueError("No supplier terms are available to test.")
-                    retrieved = vector_terms(
-                        db, offers[0], "minimum shipment delivery confirmation",
-                        sentence_encoder(),
-                    )
-                    results["Live semantic retrieval"] = bool(retrieved.strip())
-                    st.success("Semantic retrieval returned source text.")
-                    st.caption(retrieved)
-                except Exception as exc:
-                    db.c.rollback()
-                    results["Live semantic retrieval"] = False
-                    st.error("Semantic retrieval failed: " + type(exc).__name__)
-        else:
-            st.info("Supabase checks are not run while using SQLite.")
+        if "semantic_test_result" in S:
+            results["Live semantic retrieval"] = S.semantic_test_result
         if key:
             info={}
             result=extract("PO-109 from Indus Loom. All five thousand metres of cotton twill will arrive one week late.",key,model,info)
