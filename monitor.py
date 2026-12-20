@@ -54,6 +54,14 @@ def unsent_alerts(candidates, sent_keys):
     return [item for item in candidates if item["alert_key"] not in sent]
 
 
+def monitor_error(stage, exc):
+    if getattr(exc, "sqlstate", None):
+        return RuntimeError(
+            f"Monitoring failed during {stage} (PostgreSQL SQLSTATE {exc.sqlstate})."
+        )
+    return RuntimeError(f"Monitoring failed during {stage} ({type(exc).__name__}).")
+
+
 def send_manager_alert(config, recipient, alerts):
     if not alerts:
         return False
@@ -106,33 +114,45 @@ def run_monitor(today=None):
         if os.environ.get(key)
     }
 
-    with psycopg.connect(url, row_factory=dict_row, prepare_threshold=None) as conn:
-        with conn.cursor() as cur:
-            cur.execute("SELECT id, body FROM supplyshield.ss_projects")
-            projects = cur.fetchall()
-            candidates = due_order_alerts(projects, today)
-            cur.execute(
-                "SELECT alert_key FROM supplyshield.ss_monitor_alerts WHERE alert_date=%s",
-                (today.isoformat(),),
-            )
-            sent = {row["alert_key"] for row in cur.fetchall()}
-            alerts = unsent_alerts(candidates, sent)
-        if not alerts:
-            print("No new due or overdue manager alerts.")
-            return 0
+    stage = "database connection"
+    try:
+        with psycopg.connect(url, row_factory=dict_row, prepare_threshold=None) as conn:
+            with conn.cursor() as cur:
+                stage = "read project orders"
+                cur.execute("SELECT id, body FROM supplyshield.ss_projects")
+                projects = cur.fetchall()
+                candidates = due_order_alerts(projects, today)
+                stage = "read alert deduplication records"
+                cur.execute(
+                    "SELECT alert_key FROM supplyshield.ss_monitor_alerts WHERE alert_date=%s",
+                    (today.isoformat(),),
+                )
+                sent = {row["alert_key"] for row in cur.fetchall()}
+                alerts = unsent_alerts(candidates, sent)
+            if not alerts:
+                print("No new due or overdue manager alerts.")
+                return 0
 
-        send_manager_alert(config, recipient, alerts)
-        stamp = datetime.now(timezone.utc).isoformat(timespec="seconds")
-        with conn.cursor() as cur:
-            cur.executemany(
-                "INSERT INTO supplyshield.ss_monitor_alerts "
-                "(alert_key, alert_date, project, po, created) "
-                "VALUES (%s,%s,%s,%s,%s) ON CONFLICT (alert_key) DO NOTHING",
-                [
-                    (item["alert_key"], item["alert_date"], item["project"], item["po"], stamp)
-                    for item in alerts
-                ],
-            )
+            stage = "send manager digest"
+            send_manager_alert(config, recipient, alerts)
+            stamp = datetime.now(timezone.utc).isoformat(timespec="seconds")
+            with conn.cursor() as cur:
+                stage = "save alert deduplication records"
+                cur.executemany(
+                    "INSERT INTO supplyshield.ss_monitor_alerts "
+                    "(alert_key, alert_date, project, po, created) "
+                    "VALUES (%s,%s,%s,%s,%s) ON CONFLICT (alert_key) DO NOTHING",
+                    [
+                        (item["alert_key"], item["alert_date"], item["project"], item["po"], stamp)
+                        for item in alerts
+                    ],
+                )
+    except psycopg.Error as exc:
+        raise monitor_error(stage, exc) from None
+    except smtplib.SMTPException as exc:
+        raise monitor_error(stage, exc) from None
+    except (TimeoutError, OSError) as exc:
+        raise monitor_error(stage, exc) from None
     print(f"Sent one manager-only digest for {len(alerts)} due/overdue order(s).")
     return len(alerts)
 
@@ -141,5 +161,5 @@ if __name__ == "__main__":
     try:
         run_monitor()
     except Exception as exc:
-        print(f"Monitoring failed ({type(exc).__name__}).")
+        print(str(exc) if isinstance(exc, RuntimeError) else f"Monitoring failed ({type(exc).__name__}).")
         raise SystemExit(1) from None

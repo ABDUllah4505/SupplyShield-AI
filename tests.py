@@ -3,7 +3,7 @@ from core import *
 import core
 from unittest.mock import patch, Mock
 import json
-from monitor import due_order_alerts, send_manager_alert, unsent_alerts
+from monitor import due_order_alerts, monitor_error, send_manager_alert, unsent_alerts
 
 
 class Check(unittest.TestCase):
@@ -237,6 +237,15 @@ class Check(unittest.TestCase):
         self.assertEqual(message["To"], "manager@example.test")
         self.assertNotEqual(message["To"], "Supplier")
         self.assertIn("No supplier was contacted", message.get_content())
+
+    def test_monitor_error_reports_sqlstate_without_connection_details(self):
+        class DatabaseError(Exception):
+            sqlstate = "42501"
+
+        message = str(monitor_error("read project orders", DatabaseError("sensitive")))
+        self.assertIn("read project orders", message)
+        self.assertIn("42501", message)
+        self.assertNotIn("sensitive", message)
 
 
 if __name__ == "__main__":
