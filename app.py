@@ -484,8 +484,11 @@ elif S.page == "Case":
         choices=templates(b,r,lang)
         draftkey=tag+r["id"]+lang+channel
         if key and st.button("Draft with Groq"):
-            generated=groq(key,model,"Return JSON key explanation. Choose exactly one of these approved drafts verbatim for the specified channel. Prefer concise for SMS.",dict(channel=channel,choices=choices))
-            if generated.get("explanation") in choices:S[draftkey]=generated["explanation"]
+            generated=groq(key,model,'Choose a supplier message for the channel. Return JSON {"explanation":"1"} for the full message or {"explanation":"2"} for the short message. Prefer short for SMS. Return only the number as the explanation string.',dict(channel=channel,full=choices[0],short=choices[1]))
+            selection=generated.get("explanation")
+            if selection in ("1","2"):
+                S[draftkey]=choices[int(selection)-1]
+                st.success("Groq selected a verified draft. Review it before approval.")
             else:st.warning("No verified response. Select an approved template below.")
         draft=st.radio("Verified supplier message or call script",choices,key=draftkey)
         internal = f"{c['id']} | {b['po']} | Shortage {b['gap']} {b['unit']} | {r['vendor']} · {amount} · {arrival} · {money(r['total'])}"
