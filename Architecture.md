@@ -27,3 +27,5 @@ Streamlit renders the work queue, intake, case review, approvals, inventory, off
 Synthetic data exported in data/ for team review. The app seeds from core.py, not the CSV copies. Day zero is 19 Dec 2026. Prices are whole PKR. Inventory and supplier fields are embedded in items and offers to keep the prototype small. Manager must verify real-world supplier contact details outside this demo. No demand forecasting, multi-supplier split or ERP synchronization.
 
 When enabled, semantic retrieval indexes supplier terms and structured summaries of resolved disruption cases. Historical results include case IDs and are advisory only; raw supplier messages and manual evidence are not embedded.
+
+The System checks page can run a temporary synthetic pgvector round-trip when no completed historical case exists. It removes its probe row immediately after verification.

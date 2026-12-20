@@ -1,7 +1,7 @@
 import unittest, os, tempfile
 from core import *
 import core
-from unittest.mock import patch
+from unittest.mock import patch, Mock
 import json
 
 
@@ -119,6 +119,28 @@ class Check(unittest.TestCase):
         self.assertIn("case:SS-HISTORY", documents)
         self.assertIn("shortage 1500", documents["case:SS-HISTORY"])
         self.assertNotIn("private supplier contact details", documents["case:SS-HISTORY"])
+
+    def test_vector_history_probe_cleans_up_temporary_row(self):
+        db = Mock()
+        with patch(
+            "core._vector_matches",
+            return_value=[{
+                "offer": "case:__rag_probe__:test",
+                "distance": 0.0,
+                "chunk": "synthetic",
+            }],
+        ) as search:
+            with patch("core.uuid.uuid4") as uuid4:
+                uuid4.return_value.hex = "test"
+                self.assertTrue(vector_history_probe(db, object()))
+        self.assertEqual(
+            search.call_args.args[1].keys(),
+            {"case:__rag_probe__:test"},
+        )
+        db.q.assert_called_once_with(
+            "DELETE FROM ss_chunks WHERE offer=?", "case:__rag_probe__:test"
+        )
+        db.c.commit.assert_called_once()
 
 
 if __name__ == "__main__":

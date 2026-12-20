@@ -256,7 +256,20 @@ if S.page=="System checks":
                 "ORDER BY updated DESC LIMIT 1"
             )
             if not historical:
-                st.caption("Historical RAG test needs one approved, rejected or resolved case.")
+                st.caption("No completed historical cases yet; a temporary synthetic vector probe is available.")
+                if st.button("Test historical RAG pipeline (temporary fixture)"):
+                    try:
+                        ok = vector_history_probe(db, sentence_encoder())
+                        S.historical_rag_test_result = ok
+                        if ok:
+                            st.success("Live pgvector RAG round-trip passed; temporary test row was removed.")
+                        else:
+                            st.error("Live pgvector RAG round-trip returned no exact source match.")
+                    except Exception as exc:
+                        db.c.rollback()
+                        S.historical_rag_test_result = False
+                        code = getattr(exc, "sqlstate", None) or type(exc).__name__
+                        st.error("Historical RAG probe failed (" + code + ").")
             elif st.button("Test historical case retrieval"):
                 try:
                     case = vector_past_cases(

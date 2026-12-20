@@ -680,6 +680,34 @@ def vector_past_cases(db, current, body, encoder, limit=3):
     ]
 
 
+def vector_history_probe(db, encoder):
+    source = "case:__rag_probe__:" + uuid.uuid4().hex
+    body = dict(
+        material="Synthetic sample jersey",
+        sku="TEST",
+        unit="m",
+        delay=3,
+        late_qty=100,
+        cut=2,
+        gap=50,
+        affected=["TEST-ORDER"],
+        selected={"vendor": "Synthetic demo supplier"},
+    )
+    document = historical_case_text("SYNTHETIC-PROBE", "Resolved", body)
+    try:
+        matches = _vector_matches(
+            db, {source: document}, document, encoder, limit=1
+        )
+        return bool(
+            matches
+            and matches[0]["offer"] == source
+            and float(matches[0]["distance"]) < 1e-5
+        )
+    finally:
+        db.q("DELETE FROM ss_chunks WHERE offer=?", source)
+        db.c.commit()
+
+
 def past_cases(db, current, sku):
     result = []
     for row in db.rows("SELECT id, status, payload FROM ss_cases WHERE id<>? AND status IN ('Approved','Rejected','Resolved') ORDER BY updated DESC", current):
