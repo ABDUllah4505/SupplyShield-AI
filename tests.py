@@ -3,6 +3,7 @@ from core import *
 import core
 from unittest.mock import patch, Mock
 import json
+from monitor import due_order_alerts, send_manager_alert, unsent_alerts
 
 
 class Check(unittest.TestCase):
@@ -188,6 +189,54 @@ class Check(unittest.TestCase):
             "DELETE FROM ss_chunks WHERE offer=?", "case:__rag_probe__:test"
         )
         db.c.commit.assert_called_once()
+
+    def test_monitor_alerts_only_active_orders_due_today_or_overdue(self):
+        projects = [{
+            "id": "PR-1",
+            "name": "Sample project",
+            "body": {
+                "orders": [
+                    {"po": "PO-DUE", "vendor": "A", "buy": 100, "received": 20,
+                     "arrival": 1, "status": "Confirmed"},
+                    {"po": "PO-OVERDUE", "vendor": "B", "buy": 50, "received": 0,
+                     "arrival": 0, "status": "Contacted"},
+                    {"po": "PO-FUTURE", "vendor": "C", "buy": 60, "received": 0,
+                     "arrival": 3, "status": "Confirmed"},
+                    {"po": "PO-RECEIVED", "vendor": "D", "buy": 25, "received": 25,
+                     "arrival": 0, "status": "Received"},
+                ]
+            },
+        }]
+        alerts = due_order_alerts(projects, BASE + timedelta(days=1))
+        self.assertEqual({item["po"] for item in alerts}, {"PO-DUE", "PO-OVERDUE"})
+        due = next(item for item in alerts if item["po"] == "PO-DUE")
+        self.assertEqual((due["severity"], due["remaining"]), ("due today", 80))
+        overdue = next(item for item in alerts if item["po"] == "PO-OVERDUE")
+        self.assertEqual(overdue["severity"], "overdue")
+        self.assertEqual(unsent_alerts(alerts, {due["alert_key"]}), [overdue])
+
+    def test_monitor_digest_only_sends_to_manager(self):
+        config = {
+            "SMTP_HOST": "smtp.example.test",
+            "SMTP_PORT": 587,
+            "SMTP_USER": "manager@example.test",
+            "SMTP_PASSWORD": "app-password",
+        }
+        alert = {
+            "severity": "overdue",
+            "po": "PO-1",
+            "project": "Project",
+            "supplier": "Supplier",
+            "remaining": 10,
+            "arrival": "2026-12-19",
+        }
+        with patch("monitor.smtplib.SMTP") as smtp_factory:
+            smtp = smtp_factory.return_value.__enter__.return_value
+            self.assertTrue(send_manager_alert(config, "manager@example.test", [alert]))
+        message = smtp.send_message.call_args.args[0]
+        self.assertEqual(message["To"], "manager@example.test")
+        self.assertNotEqual(message["To"], "Supplier")
+        self.assertIn("No supplier was contacted", message.get_content())
 
 
 if __name__ == "__main__":

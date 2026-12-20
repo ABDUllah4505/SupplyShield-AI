@@ -6,3 +6,4 @@ CREATE TABLE IF NOT EXISTS ss_cases(id TEXT PRIMARY KEY, po TEXT REFERENCES ss_o
 CREATE TABLE IF NOT EXISTS ss_log(id TEXT PRIMARY KEY, case_id TEXT REFERENCES ss_cases, version INTEGER, actor TEXT, event TEXT, stamp TEXT, snapshot TEXT, UNIQUE(case_id,version));
 CREATE TABLE IF NOT EXISTS ss_projects(id TEXT PRIMARY KEY, rev INTEGER, body TEXT);
 CREATE TABLE IF NOT EXISTS ss_activity(project TEXT, rev INTEGER, stamp TEXT, event TEXT, snapshot TEXT, PRIMARY KEY(project,rev));
+CREATE TABLE IF NOT EXISTS ss_monitor_alerts(alert_key TEXT PRIMARY KEY, alert_date TEXT, project TEXT, po TEXT, created TEXT);

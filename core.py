@@ -80,7 +80,7 @@ def database_health(db):
     """Return readiness facts without exposing connection details or credentials."""
     required = {
         "ss_items", "ss_orders", "ss_demand", "ss_offers", "ss_cases",
-        "ss_log", "ss_projects", "ss_activity",
+        "ss_log", "ss_projects", "ss_activity", "ss_monitor_alerts",
     }
     if db.pg:
         names = {
