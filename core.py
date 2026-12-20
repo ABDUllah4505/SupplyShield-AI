@@ -180,6 +180,25 @@ def send_communication(channel, recipient, text, config):
     raise ValueError("Channel is not supported for real sending.")
 
 
+def verify_smtp(config):
+    """Verify SMTP STARTTLS authentication without sending a message."""
+    host = str(config.get("SMTP_HOST") or "").strip()
+    user = str(config.get("SMTP_USER") or "").strip()
+    password = str(config.get("SMTP_PASSWORD") or "").strip()
+    try:
+        port = int(config.get("SMTP_PORT") or 587)
+    except (TypeError, ValueError):
+        raise ValueError("SMTP_PORT must be a valid port number.") from None
+    if not host or not user or not password:
+        raise ValueError("SMTP host, Gmail address and App Password are required.")
+    if not 1 <= port <= 65535:
+        raise ValueError("SMTP_PORT must be between 1 and 65535.")
+    with smtplib.SMTP(host, port, timeout=15) as smtp:
+        smtp.starttls()
+        smtp.login(user, password)
+    return {"provider": "SMTP", "status": "authenticated"}
+
+
 class DB:
     def __init__(self, url="", local_file=None):
         self.pg = bool(url)

@@ -62,6 +62,25 @@ class Check(unittest.TestCase):
         with self.assertRaises(ValueError):
             send_communication("SMS", "+923001234567", "Approved text", {})
 
+    def test_smtp_verification_authenticates_without_sending(self):
+        config = {
+            "SMTP_HOST": "smtp.example.test",
+            "SMTP_PORT": "587",
+            "SMTP_USER": "manager@example.test",
+            "SMTP_PASSWORD": "app-password",
+        }
+        with patch("core.smtplib.SMTP") as smtp_factory:
+            smtp = smtp_factory.return_value.__enter__.return_value
+            result = verify_smtp(config)
+        self.assertEqual(result["status"], "authenticated")
+        smtp.starttls.assert_called_once()
+        smtp.login.assert_called_once_with("manager@example.test", "app-password")
+        smtp.send_message.assert_not_called()
+
+    def test_smtp_verification_requires_credentials(self):
+        with self.assertRaises(ValueError):
+            verify_smtp({"SMTP_HOST": "smtp.example.test"})
+
     def test_database_health_reports_local_schema(self):
         health = database_health(self.db)
         self.assertEqual(health["backend"], "SQLite")

@@ -292,6 +292,20 @@ if S.page=="System checks":
                     st.error("Historical semantic retrieval failed (" + code + ").")
     else:
         st.info("Supabase checks are not run while using SQLite.")
+    smtp_config = {
+        "SMTP_HOST": setting("SMTP_HOST"),
+        "SMTP_PORT": setting("SMTP_PORT", "587"),
+        "SMTP_USER": setting("SMTP_USER"),
+        "SMTP_PASSWORD": setting("SMTP_PASSWORD"),
+    }
+    if st.button("Test SMTP connection (does not send email)"):
+        try:
+            verify_smtp(smtp_config)
+        except Exception as exc:
+            code = getattr(exc, "smtp_code", None) or getattr(exc, "sqlstate", None) or type(exc).__name__
+            st.error("SMTP authentication failed (" + str(code) + "). Check Gmail App Password and Secrets.")
+        else:
+            st.success("Gmail SMTP authentication passed. No email was sent.")
     if st.button("Run checks",type="primary"):
         results=diagnostics()
         results["Storage connection"] = health["connected"]
