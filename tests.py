@@ -247,6 +247,16 @@ class Check(unittest.TestCase):
         self.assertIn("42501", message)
         self.assertNotIn("sensitive", message)
 
+    def test_monitor_error_redacts_database_connection_string(self):
+        url = "postgresql://monitor:secret@db.example.test:6543/postgres"
+        message = str(monitor_error(
+            "database connection",
+            Exception(f"invalid connection string {url}"),
+            url,
+        ))
+        self.assertIn("[redacted database URL]", message)
+        self.assertNotIn("secret", message)
+
 
 if __name__ == "__main__":
     unittest.main()

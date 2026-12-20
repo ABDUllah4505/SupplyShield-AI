@@ -5,6 +5,7 @@ from email.message import EmailMessage
 import hashlib
 import json
 import os
+import re
 import smtplib
 
 BASE = date(2026, 12, 19)
@@ -54,12 +55,27 @@ def unsent_alerts(candidates, sent_keys):
     return [item for item in candidates if item["alert_key"] not in sent]
 
 
-def monitor_error(stage, exc):
+def monitor_error(stage, exc, connection_url=""):
     if getattr(exc, "sqlstate", None):
         return RuntimeError(
             f"Monitoring failed during {stage} (PostgreSQL SQLSTATE {exc.sqlstate})."
         )
-    return RuntimeError(f"Monitoring failed during {stage} ({type(exc).__name__}).")
+    detail = getattr(getattr(exc, "diag", None), "message_primary", None) or str(exc)
+    if connection_url:
+        detail = detail.replace(connection_url, "[redacted database URL]")
+    detail = re.sub(
+        r"(?i)postgres(?:ql)?://[^\s'\"<>]+",
+        "[redacted database URL]",
+        detail,
+    )
+    detail = re.sub(
+        r"(?i)(password|passfile)\s*=\s*(?:'[^']*'|\"[^\"]*\"|\S+)",
+        r"\1=***",
+        detail,
+    )
+    return RuntimeError(
+        f"Monitoring failed during {stage} ({type(exc).__name__}: {detail[:240]})."
+    )
 
 
 def send_manager_alert(config, recipient, alerts):
@@ -148,7 +164,7 @@ def run_monitor(today=None):
                     ],
                 )
     except psycopg.Error as exc:
-        raise monitor_error(stage, exc) from None
+        raise monitor_error(stage, exc, url) from None
     except smtplib.SMTPException as exc:
         raise monitor_error(stage, exc) from None
     except (TimeoutError, OSError) as exc:
