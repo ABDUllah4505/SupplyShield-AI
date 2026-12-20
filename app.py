@@ -95,6 +95,7 @@ with st.sidebar:
     )
     for name, icon in [
         ("Overview", "space_dashboard"),
+        ("Production projects","factory"),
         ("Disruptions", "warning"),
         ("Approvals", "task_alt"),
         ("Inventory", "inventory_2"),
@@ -133,6 +134,14 @@ with st.sidebar:
         S.clear()
         st.rerun()
 
+
+if S.page=="Production projects":
+    from projects import render
+    try:
+        render(db,key,model,S.get("sandbox",False))
+    except ValueError as exc:
+        st.error(str(exc))
+    st.stop()
 
 if S.page=="System checks":
     head("System checks","Readiness")
@@ -202,6 +211,14 @@ if S.page in ["Overview", "Disruptions", "Approvals"]:
         newbtn()
     review = [c for c in cases if c["status"] == "Review"]
     esc = [c for c in cases if c["status"] == "Escalated"]
+    from projects import ledger
+    portfolio=ledger(db)
+    if portfolio:
+        pending=sum(x["state"]=="Review" for x in portfolio.values())
+        tracking=sum(x["state"]=="Tracking" for x in portfolio.values())
+        urgent=sum(x["state"]=="Escalated" for x in portfolio.values())
+        if st.button(f"Production projects · {pending} pending approval · {tracking} tracking · {urgent} escalated"):
+            go("Production projects")
     if S.page == "Overview":
         tiles(
             [
@@ -380,7 +397,10 @@ elif S.page == "Case":
         st.stop()
     if status == "Escalated":
         panel(b["reason"], True)
-    eligible = [r for r in b["offers"] if "score" in r]
+    excluded=b.get("excluded",[])
+    if excluded:
+        st.text("Excluded after rejection: "+", ".join(excluded)+" • "+b.get("decision_note",""))
+    eligible = [r for r in b["offers"] if "score" in r and r["vendor"] not in excluded]
     if eligible:
         best = eligible[0]
         panel(
@@ -397,7 +417,7 @@ elif S.page == "Case":
                     "Arrival": day(r["lead"])[:6],
                     "Total": money(r["total"]),
                     "Score / exclusion": (
-                        f"{r['score']:.1f} / 100" if "score" in r else r["reason"]
+                        "Rejected" if r["vendor"] in excluded else f"{r['score']:.1f} / 100" if "score" in r else r["reason"]
                     ),
                 }
                 for r in b["offers"]
@@ -411,6 +431,9 @@ elif S.page == "Case":
     if status == "Escalated":
         if st.button("Recheck supplier list"):
             fresh = analyse(db,b["po"],b["delay"],b["late_qty"],b["weight"])
+            fresh.update(excluded=excluded,decision_note=b.get("decision_note",""))
+            if fresh["state"]=="Review" and not any("score" in x and x["vendor"] not in excluded for x in fresh["offers"]):
+                fresh.update(state="Escalated",reason="No remaining eligible supplier.")
             save(c, fresh["state"], fresh, "Rechecked offers")
         if st.button("Add confirmed supplier"):
             go("Suppliers", c["id"])
@@ -520,7 +543,11 @@ elif S.page == "Case":
                 save(c,fresh["state"],fresh,"Review changed data")
             save(c, "Approved", b, "Approved draft")
         if bc.button("Reject", disabled=not reason.strip()):
-            save(c, "Rejected", b, "Rejected with reason")
+            b["excluded"]=excluded+[r["vendor"]]
+            remaining=[x for x in eligible if x["vendor"]!=r["vendor"]]
+            if not remaining:
+                b["reason"]="All available suppliers rejected. Arrange an alternative."
+            save(c,"Review" if remaining else "Escalated",b,"Rejected "+r["vendor"]+" • "+reason)
     elif status == "Approved":
         st.subheader("Approved purchase request")
         st.text(b["internal"])
