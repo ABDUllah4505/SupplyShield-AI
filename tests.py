@@ -45,6 +45,14 @@ class Check(unittest.TestCase):
     def test_log(self):
         self.assertEqual(len(self.db.rows("select * from ss_log")), 4)
 
+    def test_schema_project_tables(self):
+        self.assertTrue(self.db.rows(
+            "select name from sqlite_master where type='table' and name='ss_projects'"
+        ))
+        self.assertTrue(self.db.rows(
+            "select name from sqlite_master where type='table' and name='ss_activity'"
+        ))
+
 
 if __name__ == "__main__":
     unittest.main()

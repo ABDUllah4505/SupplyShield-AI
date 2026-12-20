@@ -390,8 +390,9 @@ def extract(msg, key, model, details=None):
     def local(pattern):
         matches = set(re.findall(pattern, msg.replace(",", ""), re.I))
         return int(matches.pop()) if len(matches) == 1 else None
-    if not a:
+    if days is None:
         days = local(r"(?<![.\d-])(\d{1,4})\s*(?:days?|din)\b")
+    if qty is None:
         qty = local(r"(?<![.\d-])(\d{1,10})\s*(?:metres?|meters?|m|cones?|pcs)\b")
     ref = re.search(r"\bPO[ -]?(\d+)\b", msg.upper())
     if not ref:
