@@ -80,6 +80,13 @@ class Check(unittest.TestCase):
             db.c.statement,
             "SELECT * FROM supplyshield.ss_cases WHERE id=%s",
         )
+        db.q("SELECT table_name FROM information_schema.tables WHERE table_name='ss_chunks'")
+        self.assertIn("table_name='ss_chunks'", db.c.statement)
+        db.q("CREATE TABLE IF NOT EXISTS ss_chunks (id TEXT)")
+        self.assertEqual(
+            db.c.statement,
+            "CREATE TABLE IF NOT EXISTS supplyshield.ss_chunks (id TEXT)",
+        )
 
 
 if __name__ == "__main__":

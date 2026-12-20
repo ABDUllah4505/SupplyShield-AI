@@ -12,7 +12,9 @@ from email.message import EmailMessage
 
 BASE = date(2026, 12, 19)
 PG_TABLES = re.compile(
-    r"(?<![\w.])(ss_(?:items|orders|demand|offers|cases|log|projects|activity|chunks))\b"
+    r"(\b(?:FROM|JOIN|INTO|UPDATE|TABLE|REFERENCES)\s+"
+    r"(?:IF\s+NOT\s+EXISTS\s+)?)(ss_(?:items|orders|demand|offers|cases|log|projects|activity|chunks))\b",
+    re.IGNORECASE,
 )
 
 
@@ -196,7 +198,7 @@ class DB:
 
     def q(self, s, *params):
         if self.pg:
-            s = PG_TABLES.sub(r"supplyshield.\1", s.replace("?", "%s"))
+            s = PG_TABLES.sub(r"\1supplyshield.\2", s.replace("?", "%s"))
         return self.c.execute(s, params)
 
     def rows(self, s, *a):
