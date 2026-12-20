@@ -245,6 +245,38 @@ if S.page=="System checks":
                 db.c.rollback()
                 S.semantic_test_result = False
                 st.error("Semantic retrieval failed (" + (getattr(exc, "sqlstate", None) or type(exc).__name__) + ").")
+        if (
+            health["pgvector_extension"]
+            and health["semantic_table"]
+            and setting("VECTOR_SEARCH") == "on"
+        ):
+            historical = db.rows(
+                "SELECT id, payload FROM ss_cases "
+                "WHERE status IN ('Approved','Rejected','Resolved') "
+                "ORDER BY updated DESC LIMIT 1"
+            )
+            if not historical:
+                st.caption("Historical RAG test needs one approved, rejected or resolved case.")
+            elif st.button("Test historical case retrieval"):
+                try:
+                    case = vector_past_cases(
+                        db, "__semantic_probe__",
+                        json.loads(historical[0]["payload"]),
+                        sentence_encoder(), limit=1,
+                    )
+                    S.historical_rag_test_result = bool(
+                        case and case[0]["case"] == historical[0]["id"]
+                    )
+                    if S.historical_rag_test_result:
+                        st.success("Historical semantic retrieval returned a cited source.")
+                        st.dataframe(case, hide_index=True)
+                    else:
+                        st.error("No historical source was retrieved.")
+                except Exception as exc:
+                    db.c.rollback()
+                    S.historical_rag_test_result = False
+                    code = getattr(exc, "sqlstate", None) or type(exc).__name__
+                    st.error("Historical semantic retrieval failed (" + code + ").")
     else:
         st.info("Supabase checks are not run while using SQLite.")
     if st.button("Run checks",type="primary"):
@@ -258,6 +290,8 @@ if S.page=="System checks":
         st.caption("These check program logic, not expert agreement.")
         if "semantic_test_result" in S:
             results["Live semantic retrieval"] = S.semantic_test_result
+        if "historical_rag_test_result" in S:
+            results["Historical semantic retrieval"] = S.historical_rag_test_result
         if key:
             info={}
             result=extract("PO-109 from Indus Loom. All five thousand metres of cotton twill will arrive one week late.",key,model,info)
