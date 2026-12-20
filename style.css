@@ -31,3 +31,11 @@ hr{margin:5px 0!important}
 [data-testid=stSidebarUserContent] [data-testid=stVerticalBlock]{gap:.55rem}
 [data-testid=stLayoutWrapper] [data-testid=stVerticalBlockBorderWrapper]{background:white}
 .st-key-queue{background:white}
+.st-key-queue [data-testid=stMarkdownContainer] p,.st-key-queue [data-testid=stCaptionContainer] p{color:#1b383b!important}
+.st-key-queue button p{color:inherit!important}
+[data-testid=stLayoutWrapper] [data-testid=stVerticalBlockBorderWrapper]:not(.st-key-queue){background:transparent}
+[data-testid=stMetric]{border-radius:12px;border-top:3px solid #399883!important;padding:1rem}
+[data-testid=stMetricValue]{font-weight:650;font-variant-numeric:tabular-nums}
+[data-testid=stMain] h1{font-size:clamp(1.8rem,3vw,2.7rem);letter-spacing:-.045em}
+[data-testid=stMain] h3{letter-spacing:-.025em}
+@media(max-width:700px){[data-testid=stMain] .block-container{padding-inline:1rem}.stButton button{min-height:42px}}

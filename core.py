@@ -99,6 +99,7 @@ class DB:
         )
 
     def seed(self):
+        self.q("CREATE TABLE IF NOT EXISTS ss_projects (id TEXT PRIMARY KEY, rev INTEGER, body TEXT)")
         for s in Path("schema.sql").read_text().split(";"):
             if s.strip():
                 self.q(s)
@@ -191,6 +192,14 @@ def analyse(db, po, delay, partial=0, weight=60):
     eta = due + delay
     demand = db.rows("select * from ss_demand where sku=? order by start_day,ref", sku)
     receipts = db.rows("select * from ss_orders where sku=? and po<>?", sku, po)
+    reserved=0
+    committed={}
+    for record in db.rows("SELECT body FROM ss_projects"):
+        project=json.loads(record['body'])
+        reserved+=sum(l['reserved']+l.get('allocated',0) for l in project['lines'] if l['sku']==sku)
+        for po_line in project['orders']:
+            committed[po_line['id']]=committed.get(po_line['id'],0)+po_line['buy']
+    order['stock']=max(0,order['stock']-reserved)
     bal = order["stock"]
     path = []
     affected = []
@@ -214,6 +223,7 @@ def analyse(db, po, delay, partial=0, weight=60):
     gap = max(0, -min(path))
     offers = db.rows("select * from ss_offers where sku=? order by id", sku)
     for r in offers:
+        r["capacity"]=max(0,r["capacity"]-committed.get(r["id"],0))
         q = max(gap, r["moq"])
         why = []
         if not r["spec_ok"]:

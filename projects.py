@@ -1,5 +1,6 @@
 """Project ledger. All dates are offsets from the mill's sample snapshot."""
 
+from operations import alternatives, interpret, received, simulate, pdf
 from core import BASE, day, money, now, extract
 from fractions import Fraction
 from collections import Counter
@@ -31,7 +32,7 @@ def resources(db, projects, skip):
         if pid == skip:
             continue
         for line in p["lines"]:
-            stock[line["sku"]] -= line["reserved"]
+            stock[line["sku"]] -= line["reserved"] + line.get("allocated", 0)
         for o in p["orders"]:
             capacity[o["id"]] += o["buy"]
     return stock, capacity
@@ -49,13 +50,16 @@ def requirements(s):
         ):
             raise ValueError("Check duplicate materials, quantities and waste.")
         need = math.ceil(Fraction(rate) * p["units"] * (1 + Fraction(waste) / 100))
-        held = min(need, max(0, s["stock"][sku]))
+        inbound = sum(received(o) for o in p["orders"] if o["sku"] == sku)
+        allocated = min(inbound, need)
+        held = min(need - allocated, max(0, s["stock"][sku] - inbound))
         committed = sum(o["buy"] for o in p["orders"] if o["sku"] == sku)
         lines.append(
             dict(
                 sku=sku,
                 required=need,
                 reserved=held,
+                allocated=allocated,
                 ordered=committed,
                 short=max(0, need - held - committed),
             )
@@ -86,8 +90,8 @@ def rank(s):
                         (not r["spec_ok"], "Specification"),
                         (r["valid_until"] < p["today"], "Expired"),
                         (r["lead"] + p["today"] > p["due"], "Too late"),
-                        (remaining < n, "Capacity"),
                         (r["price"] <= 0, "Invalid price"),
+                        (remaining < n, "Capacity"),
                     ]
                     if test
                 ),
@@ -100,6 +104,7 @@ def rank(s):
                     total=n * r["price"] + r["freight"],
                     arrival=p["today"] + r["lead"],
                     reason=reason,
+                    free=remaining,
                 )
             )
         valid = [r for r in rows if not r["reason"]]
@@ -110,6 +115,18 @@ def rank(s):
                 + (100 - w) * (1 + min(x["lead"] for x in valid)) / (1 + r["lead"]),
                 2,
             )
+        if valid and all(x["id"] in p.get("ratings", {}) for x in valid):
+            for x in valid:
+                reliability, quality, source = p["ratings"][x["id"]]
+                x["score"] = round(
+                    30 * min(y["total"] for y in valid) / x["total"]
+                    + 25 * (1 + min(y["lead"] for y in valid)) / (1 + x["lead"])
+                    + 0.2 * reliability
+                    + 0.15 * quality
+                    + 10 * x["free"] / max(y["free"] for y in valid),
+                    2,
+                )
+                x["evidence"] = source
         p["ranking"] += sorted(
             rows, key=lambda x: (-x.get("score", -1), x["total"], x["lead"])
         )
@@ -131,6 +148,14 @@ def plan(s):
                 l["sku"]
                 + " • No eligible offer. Add a confirmed supplier or arrange supply."
             )
+    options = alternatives(p)
+    if options:
+        selected = p.get("strategy", "Balanced")
+        if selected not in options:
+            selected = "Balanced"
+        p["strategy"] = selected
+        p["plan"] = options[selected]
+        p["alerts"] = []
     p["cost"] = sum(r["total"] for r in p["orders"] + p["plan"])
     if p["cost"] > p["budget"]:
         p["alerts"].append("Over budget. Review price priority or budget.")
@@ -147,7 +172,9 @@ def plan(s):
             )
         )
     )
-    if p["state"] == "Tracking" and any(o.get("risk") for o in p["orders"]):
+    if p["state"] == "Tracking" and any(
+        o.get("risk") or o.get("overdue") for o in p["orders"]
+    ):
         p["state"] = "At risk"
     return s
 
@@ -198,6 +225,20 @@ def commit(db, p, event, action="save"):
         prev = ledger_read(db).get(p["id"])
         if (prev or {}).get("rev", 0) != p["rev"]:
             raise ValueError("Project changed. Reload before continuing.")
+        if prev:
+            for o in p["orders"]:
+                old = next((x for x in prev["orders"] if x["po"] == o["po"]), None)
+                if not old:
+                    raise ValueError("Order requires approval.")
+                delta = received(o) - received(old)
+                if delta < 0 or received(o) > o["buy"] or o["buy"] > old["buy"]:
+                    raise ValueError("Check receipt quantity.")
+                if delta:
+                    if old["status"] != "Confirmed":
+                        raise ValueError("Confirm supplier first.")
+                    db.q(
+                        "UPDATE ss_items SET stock=stock+? WHERE sku=?", delta, o["sku"]
+                    )
         if action == "approve":
             if not prev or prev["state"] != "Review" or prev != p:
                 raise ValueError("Review the latest proposal first.")
@@ -212,7 +253,9 @@ def commit(db, p, event, action="save"):
                 p["orders"].append(
                     dict(
                         r,
-                        po=p["id"] + "-" + str(p["rev"] + 1) + "-" + r["sku"],
+                        po=p["id"] + "-" + str(p["rev"] + 1) + "-" + r["id"],
+                        issued=p["today"],
+                        received=0,
                         status="Approved",
                         next=p["today"],
                     )
@@ -240,7 +283,7 @@ def commit(db, p, event, action="save"):
 def recover(p, o, n, delay, note):
     if (
         not note.strip()
-        or not 0 < n <= o["buy"]
+        or not 0 < n <= o["buy"] - received(o)
         or delay < 1
         or o["status"] not in ("Contacted", "Confirmed")
     ):
@@ -259,6 +302,8 @@ def recover(p, o, n, delay, note):
     o.pop("risk", None)
     o["buy"] -= n
     o["total"] = o["buy"] * o["price"] + o["freight"]
+    if received(o) == o["buy"]:
+        o["status"] = "Received"
     if not o["buy"]:
         p["orders"].remove(o)
 
@@ -345,6 +390,18 @@ def render(db, key, model, practice):
         )
         for x in projects.values()
     ]
+    cols = st.columns(4)
+    for c, t, v in zip(
+        cols,
+        ["Projects", "Review", "Needs attention", "Ready"],
+        [
+            len(rows),
+            sum(x["Status"] == "Review" for x in rows),
+            sum(x["Status"] in ["At risk", "Escalated"] for x in rows),
+            sum(x["Status"] == "Ready" for x in rows),
+        ],
+    ):
+        c.metric(t, v, border=True)
     st.dataframe(rows, hide_index=True, width="stretch")
     st.download_button(
         "Download project report",
@@ -380,8 +437,74 @@ def render(db, key, model, practice):
             save(p, "Project cancelled • reservations released")
     if p["state"] in ("Review", "Escalated"):
         st.subheader("Supplier evaluation")
+        plans = alternatives(p) if all("free" in r for r in p["ranking"]) else {}
+        if plans:
+            prior = sum(o["total"] for o in p["orders"])
+            st.dataframe(
+                [
+                    dict(
+                        Strategy=label,
+                        Suppliers=", ".join(
+                            r["vendor"] + " × " + str(r["buy"]) for r in group
+                        ),
+                        Completion=day(max(r["arrival"] for r in group)),
+                        PKR=prior + sum(r["total"] for r in group),
+                    )
+                    for label, group in plans.items()
+                ],
+                hide_index=True,
+            )
+            strategy = st.selectbox(
+                "Plan to review",
+                list(plans),
+                index=list(plans).index(p.get("strategy", "Balanced")),
+                key="strategy" + tag,
+            )
+            if strategy != p.get("strategy", "Balanced"):
+                if st.button("Apply plan for review"):
+                    p["strategy"] = strategy
+                    save(p, "Changed plan • " + strategy)
+                st.stop()
+            for r in p["plan"]:
+                st.text(
+                    f"{r['vendor']} • {r['buy']} {items[r['sku']]['unit']} • {money(r['total'])} including freight • arrives {day(r['arrival'])}"
+                )
+                st.caption(r["terms"])
+            st.caption(
+                "Approval creates internal orders only. Review each draft before manual release."
+            )
+
+        with st.expander("Supplier evidence • optional five-factor ranking"):
+            st.caption(
+                "Applies per material when all eligible single offers have manager-supplied evidence. Cost 30%, speed 25%, reliability 20%, quality 15%, available capacity 10%."
+            )
+            eligible = [r for r in p["ranking"] if not r["reason"]]
+            if eligible:
+                opt = st.selectbox(
+                    "Rate offer",
+                    [r["id"] for r in eligible],
+                    format_func=lambda id: next(
+                        r["vendor"] + " · " + id for r in eligible if r["id"] == id
+                    ),
+                    key="rate" + tag,
+                )
+                old = p.get("ratings", {}).get(opt, [0, 0, ""])
+                reliability = st.number_input(
+                    "On-time delivery %", 0, 100, old[0], key="rel" + tag + opt
+                )
+                quality = st.number_input(
+                    "Quality acceptance %", 0, 100, old[1], key="quality" + tag + opt
+                )
+                evidence = st.text_input(
+                    "Source reference", old[2], key="source" + tag + opt
+                )
+                if st.button(
+                    "Save evidence & recalculate", disabled=not evidence.strip()
+                ):
+                    p.setdefault("ratings", {})[opt] = [reliability, quality, evidence]
+                    save(p, "Supplier evidence • " + opt)
         st.caption(
-            f"Eligible offers ranked by {p['weight']}% cost and {100-p['weight']}% speed. One supplier per material. Freight and minimum order included."
+            f"Default ranking by {p['weight']}% cost and {100-p['weight']}% speed. Split options use two eligible suppliers where possible. Freight and minimum order included."
         )
         st.dataframe(
             [
@@ -392,19 +515,50 @@ def render(db, key, model, practice):
                     PKR=r["total"],
                     Arrival=day(r["arrival"]),
                     Score=r.get("score"),
-                    Decision=r["reason"]
-                    or ("Selected" if r in p["plan"] else "Alternative"),
+                    Evidence=r.get("evidence", "Cost + speed"),
+                    Decision=next(
+                        (
+                            "Selected × " + str(x["buy"])
+                            for x in p["plan"]
+                            if x["id"] == r["id"]
+                        ),
+                        r["reason"] or "Alternative",
+                    ),
                 )
                 for r in p["ranking"]
             ],
             hide_index=True,
         )
+        if p["state"] == "Review":
+            with st.expander("Review purchase requests & internal note"):
+                st.text(
+                    f"{p['id']} • {p['name']} • {p.get('strategy','Balanced')} • {money(p['cost'])} including existing orders"
+                )
+                for r in p["plan"]:
+                    st.text(
+                        f"{r['channel']} / {r['vendor']} • {names[r['sku']]} × {r['buy']} • {money(r['total'])} • {day(r['arrival'])}"
+                    )
         if p["state"] == "Review" and st.button(
             "Approve plan & create orders", type="primary", key="ok" + tag
         ):
             save(p, "Manager approved • purchase orders created", "approve")
         with st.expander("Reject or revise plan"):
             reason = st.text_input("Reason for revision", key="why" + tag)
+            if st.button(
+                "Interpret reason & preview",
+                disabled=not reason.strip(),
+                key="aiReason" + tag,
+            ):
+                changes, ai = interpret(p, reason, key, model)
+                st.session_state["suggest" + tag] = (reason, changes, ai)
+            suggestion = st.session_state.get("suggest" + tag)
+            if suggestion and suggestion[0] == reason:
+                _, changes, ai = suggestion
+                st.caption("Groq + verified rules" if ai else "Local rules")
+                st.write(changes)
+                if st.button("Confirm constraints & replan"):
+                    p.update(changes, reason=reason)
+                    save(p, "Rejected • " + reason)
             excluded = st.multiselect(
                 "Exclude suppliers",
                 sorted(set(p["excluded"] + [r["vendor"] for r in p["ranking"]])),
@@ -421,7 +575,13 @@ def render(db, key, model, practice):
             if st.button(
                 "Reject & replan", disabled=not reason.strip(), key="rev" + tag
             ):
-                p.update(reason=reason, excluded=excluded, budget=budget, weight=w)
+                p.update(
+                    reason=reason,
+                    strategy="Balanced",
+                    excluded=excluded,
+                    budget=budget,
+                    weight=w,
+                )
                 save(p, "Rejected • " + reason)
         if st.button("Refresh availability", key="refresh" + tag):
             save(p, "Rechecked supplier availability")
@@ -443,12 +603,34 @@ def render(db, key, model, practice):
                     + " • "
                     + order["vendor"]
                 )
+        if practice:
+            tick = (today - BASE).days
+            auto = st.toggle(
+                "Auto-run simulated follow-ups when demo date advances",
+                key="autotick" + pid,
+            )
+            if (auto and tick > p.get("clock", -1)) or st.button(
+                "Run simulated schedule", disabled=tick <= p.get("clock", -1)
+            ):
+                simulate(p, tick)
+                save(p, "Automated practice follow-ups through " + day(tick))
     for o in list(p["orders"]):
         with st.expander(
             o["po"] + " · " + o["vendor"] + " · " + o["status"], expanded=True
         ):
             k = tag + o["po"]
             st.write(names[o["sku"]], o["buy"], money(o["total"]), day(o["arrival"]))
+            st.download_button(
+                "Purchase request PDF",
+                pdf(p, o, names[o["sku"]], practice),
+                o["po"] + ".pdf",
+                "application/pdf",
+                key="pdf" + k,
+            )
+            if o.get("messages"):
+                st.dataframe(o["messages"], hide_index=True)
+            if o.get("overdue") and o["status"] != "Received":
+                st.error("Overdue • manager intervention required")
             if o["status"] == "Received":
                 continue
             st.caption(
@@ -502,6 +684,9 @@ def render(db, key, model, practice):
                 + ("follow-up" if follow else "contact"),
                 key="send" + k,
             ):
+                o.setdefault("messages", []).append(
+                    dict(text=msg, channel=o["channel"], simulated=practice)
+                )
                 if not follow:
                     o["status"] = "Contacted"
                 o["next"] = min(o["arrival"], max(o["next"], (today - BASE).days) + 1)
@@ -519,6 +704,9 @@ def render(db, key, model, practice):
             )
             if st.button("Analyse reply", key="ai" + k, disabled=not reply.strip()):
                 ref, d, n, ai = extract(reply, key, model)
+                if d and n and 1 <= d <= 365 and 1 <= n <= o["buy"] - received(o):
+                    st.session_state["n" + k] = n
+                    st.session_state["d" + k] = d
                 st.info(
                     f"{'Groq' if ai else 'Local rules'} • {ref or 'Check PO'} • delay {d or '?'} days • affected {n or '?'} • verify below"
                 )
@@ -527,15 +715,32 @@ def render(db, key, model, practice):
                 key="confirmed" + k,
                 disabled=not reply.strip() or o["status"] == "Confirmed",
             ):
+                o.setdefault("messages", []).append(
+                    dict(text=reply, channel="Inbound", simulated=practice)
+                )
                 o.update(status="Confirmed", reply=reply)
                 save(p, o["po"] + " confirmed")
+            outstanding = o["buy"] - received(o)
+            st.caption(f"Received {received(o)} • Outstanding {outstanding}")
+            if o["status"] == "Confirmed" and outstanding > 1:
+                part = st.number_input(
+                    "Partial receipt", 1, outstanding - 1, 1, key="part" + k
+                )
+                if st.button("Record partial receipt", key="partial" + k):
+                    o["received"] = received(o) + part
+                    if o.get("risk"):
+                        o["risk"]["qty"] = min(o["risk"]["qty"], outstanding - part)
+                    save(p, o["po"] + " • received " + str(part))
             if o["status"] == "Confirmed" and st.button(
                 "Verify full receipt", key="receive" + k
             ):
                 o.pop("risk", None)
+                o["received"] = o["buy"]
                 o["status"] = "Received"
                 save(p, o["po"] + " received • allocated to production")
-            n = st.number_input("Affected units", 1, o["buy"], o["buy"], key="n" + k)
+            n = st.number_input(
+                "Affected units", 1, outstanding, outstanding, key="n" + k
+            )
             d = st.number_input("Delay in days", 1, 365, 3, key="d" + k)
             st.write(
                 "Revised arrival",

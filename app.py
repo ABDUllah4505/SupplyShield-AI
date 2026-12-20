@@ -96,6 +96,7 @@ with st.sidebar:
     for name, icon in [
         ("Overview", "space_dashboard"),
         ("Production projects","factory"),
+        ("Operations","monitoring"),
         ("Disruptions", "warning"),
         ("Approvals", "task_alt"),
         ("Inventory", "inventory_2"),
@@ -134,6 +135,32 @@ with st.sidebar:
         S.clear()
         st.rerun()
 
+
+if S.page=="Operations":
+    from projects import ledger,resources
+    from operations import received
+    portfolio=ledger(db)
+    head("Operations","Production & purchasing")
+    orders=[dict(Project=x['name'],PO=o['po'],Supplier=o['vendor'],Status=o['status'],Ordered=o['buy'],Received=received(o),Arrival=day(o['arrival']),Total=o['total']) for x in portfolio.values() for o in x['orders']]
+    messages=[dict(PO=o['po'],**m) for x in portfolio.values() for o in x['orders'] for m in o.get('messages',[])]
+    events=db.rows("SELECT stamp,project,rev,event FROM ss_activity ORDER BY stamp DESC")
+    tiles([('Active orders',sum(o['Status']!='Received' for o in orders),'Project purchases'),('Attention',sum(p['state'] in ('Escalated','At risk') for p in portfolio.values()),'Projects'),('Receipts',sum(o['Status']=='Received' for o in orders),'Complete orders')])
+    if st.button("Manage production projects"):go("Production projects")
+    tabs=st.tabs(["Purchase orders","Communications","Activity","Reports"])
+    for t,rows in zip(tabs,[orders,messages,events]):
+        with t:
+            if rows:st.dataframe(rows,hide_index=True,width='stretch')
+            else:st.caption("No records yet.")
+    with tabs[3]:
+        if orders:
+            frame=pd.DataFrame(orders)
+            st.caption("Approved project spend by supplier • PKR")
+            st.bar_chart(frame.groupby("Supplier")["Total"].sum())
+            st.download_button("Export purchase report",frame.to_json(orient="records"),"purchases.json")
+        else:st.caption("Approve a project to see spending.")
+        st.caption("Disruption cases by status")
+        if cases:st.bar_chart(pd.Series([x['status'] for x in cases]).value_counts())
+    st.stop()
 
 if S.page=="Production projects":
     from projects import render
@@ -216,8 +243,8 @@ if S.page in ["Overview", "Disruptions", "Approvals"]:
     if portfolio:
         pending=sum(x["state"]=="Review" for x in portfolio.values())
         tracking=sum(x["state"]=="Tracking" for x in portfolio.values())
-        urgent=sum(x["state"]=="Escalated" for x in portfolio.values())
-        if st.button(f"Production projects · {pending} pending approval · {tracking} tracking · {urgent} escalated"):
+        urgent=sum(x["state"] in ("At risk","Escalated") for x in portfolio.values())
+        if st.button(f"Production projects · {pending} pending approval · {tracking} tracking · {urgent} need attention"):
             go("Production projects")
     if S.page == "Overview":
         tiles(
@@ -602,9 +629,9 @@ elif S.page == "Audit log":
 else:
     head(S.page, "Records")
     if S.page == "Inventory":
-        st.dataframe(
-            db.rows("select * from ss_items"), hide_index=True, width="stretch"
-        )
+        from projects import resources,ledger
+        free,_=resources(db,ledger(db),None)
+        st.dataframe([dict(i,project_reserved=i['stock']-free[i['sku']],available=free[i['sku']]) for i in db.rows("select * from ss_items")],hide_index=True,width="stretch")
         st.caption(
             "Stock and daily use are in the material unit. Use one SKU per case."
         )
