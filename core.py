@@ -572,17 +572,17 @@ def retrieve(r, query):
     return ". ".join(lines[i] for i in scores.argsort()[::-1][:2])
 
 
-def vector_terms(db,offer,query,encoder):
+def _vector_matches(db, documents, query, encoder, limit=2):
     import hashlib
     from psycopg import sql
+    if not documents:
+        return []
     extension = db.rows(
         "SELECT n.nspname AS schema FROM pg_extension e "
         "JOIN pg_namespace n ON n.oid=e.extnamespace WHERE e.extname='vector'"
     )
     if not extension:
         raise RuntimeError("pgvector extension is not available.")
-    chunks=[x.strip() for x in offer["terms"].split(". ") if x.strip()]
-    digest=hashlib.sha256(offer["terms"].encode()).hexdigest()
     with db.c.transaction():
         db.c.execute(
             sql.SQL("SET LOCAL search_path TO supplyshield, {}, public").format(
@@ -590,12 +590,94 @@ def vector_terms(db,offer,query,encoder):
             )
         )
         db.q("CREATE TABLE IF NOT EXISTS ss_chunks (offer TEXT, digest TEXT, n INT, chunk TEXT, embedding vector(384), PRIMARY KEY(offer,digest,n))")
-        if not db.rows("SELECT n FROM ss_chunks WHERE offer=? AND digest=?",offer["id"],digest):
-            for i,(line,v) in enumerate(zip(chunks,encoder.encode(chunks))):
-                db.q("INSERT INTO ss_chunks VALUES(?,?,?,?,?::vector) ON CONFLICT DO NOTHING",offer["id"],digest,i,line,json.dumps(v.tolist()))
-        matches=db.rows("SELECT chunk FROM ss_chunks WHERE offer=? AND digest=? ORDER BY embedding <=> ?::vector LIMIT 2",offer["id"],digest,json.dumps(encoder.encode(query).tolist()))
+        source_digests = []
+        for source, document in documents.items():
+            chunks = [x.strip() for x in document.split(". ") if x.strip()]
+            digest = hashlib.sha256(document.encode()).hexdigest()
+            source_digests.append((source, digest))
+            if not db.rows(
+                "SELECT n FROM ss_chunks WHERE offer=? AND digest=?", source, digest
+            ):
+                for i, (line, vector) in enumerate(zip(chunks, encoder.encode(chunks))):
+                    db.q(
+                        "INSERT INTO ss_chunks VALUES(?,?,?,?,?::vector) ON CONFLICT DO NOTHING",
+                        source, digest, i, line, json.dumps(vector.tolist()),
+                    )
+        query_vector = json.dumps(encoder.encode(query).tolist())
+        filters = " OR ".join("(offer=? AND digest=?)" for _ in source_digests)
+        source_params = [value for pair in source_digests for value in pair]
+        matches=db.rows(
+            "SELECT offer, chunk, embedding <=> ?::vector AS distance "
+            f"FROM ss_chunks WHERE {filters} "
+            "ORDER BY embedding <=> ?::vector LIMIT ?",
+            query_vector, *source_params, query_vector, limit,
+        )
     db.c.commit()
+    return matches
+
+
+def vector_terms(db,offer,query,encoder):
+    chunks = [x.strip() for x in offer["terms"].split(". ") if x.strip()]
+    matches = _vector_matches(
+        db, {offer["id"]: ". ".join(chunks)}, query, encoder, limit=2
+    )
     return ". ".join(m["chunk"] for m in matches)
+
+
+def historical_case_text(case_id, status, body):
+    selected = body.get("selected") or {}
+    resolution = body.get("resolution") or {}
+    outcome = (
+        f"Manual resolution supplier {resolution.get('supplier')}, "
+        f"quantity {resolution.get('quantity')} {body.get('unit')}, "
+        f"delivery {resolution.get('arrival')}, cost {resolution.get('cost')}"
+        if resolution
+        else f"Recommended supplier {selected.get('vendor', 'not recorded')}"
+    )
+    return (
+        f"Historical disruption {case_id}; status {status}; "
+        f"material {body.get('material', 'unknown')} ({body.get('sku', 'unknown')}), "
+        f"unit {body.get('unit', 'unknown')}; delay {body.get('delay', 'unknown')} days; "
+        f"delayed quantity {body.get('late_qty', 'unknown')}; "
+        f"stockout day {body.get('cut', 'unknown')}; shortage {body.get('gap', 'unknown')}; "
+        f"affected customer orders {', '.join(body.get('affected', [])) or 'none recorded'}; "
+        f"{outcome}"
+    )
+
+
+def vector_past_cases(db, current, body, encoder, limit=3):
+    rows = db.rows(
+        "SELECT id, status, payload FROM ss_cases "
+        "WHERE id<>? AND status IN ('Approved','Rejected','Resolved') ORDER BY updated DESC",
+        current,
+    )
+    documents = {}
+    index = {}
+    for row in rows:
+        old = json.loads(row["payload"])
+        text = historical_case_text(row["id"], row["status"], old)
+        documents[row["id"]] = dict(
+            case=row["id"],
+            status=row["status"],
+            material=old.get("material", "Unknown"),
+            unit=old.get("unit", "Unknown"),
+            gap=old.get("gap", 0),
+            supplier=(old.get("resolution") or {}).get(
+                "supplier", (old.get("selected") or {}).get("vendor", "Unrecorded")
+            ),
+            text=text,
+        )
+        index["case:" + row["id"]] = text
+    query = historical_case_text("current", "Review", body)
+    matches = _vector_matches(db, index, query, encoder, limit=limit)
+    return [
+        dict(
+            documents[row["offer"].split(":", 1)[1]],
+            distance=float(row["distance"]),
+        )
+        for row in matches
+        if row["offer"].split(":", 1)[1] in documents
+    ]
 
 
 def past_cases(db, current, sku):

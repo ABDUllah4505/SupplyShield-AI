@@ -584,10 +584,24 @@ elif S.page == "Case":
         with st.expander("Review full source terms"):
             st.text(r["terms"])
         history=past_cases(db,c["id"],b["sku"])
-        if history:
-            st.caption("Prior decisions for this SKU • historical only")
+        semantic_history=[]
+        if db.pg and setting("VECTOR_SEARCH")=="on":
+            try:
+                semantic_history=vector_past_cases(
+                    db,c["id"],b,sentence_encoder(),limit=3
+                )
+            except Exception as exc:
+                db.c.rollback()
+                code=getattr(exc,"sqlstate",None) or type(exc).__name__
+                st.caption("Semantic case retrieval unavailable ("+code+"); using exact-material history.")
+        if semantic_history:
+            st.caption("Semantically similar resolved disruptions • historical reference only")
+            st.dataframe(semantic_history,hide_index=True)
+        elif history:
+            st.caption("Prior decisions for this material • exact-match fallback, not semantic")
             st.dataframe(history,hide_index=True)
-        else:st.caption("No prior decisions for this SKU.")
+        else:
+            st.caption("No resolved historical disruptions are available yet.")
         if key and st.button("Explain with Groq"):
             facts=[
                 f"{r['vendor']} can cover {r['buy']:,} {b['unit']} with available capacity of {r['capacity']:,} {b['unit']}.",

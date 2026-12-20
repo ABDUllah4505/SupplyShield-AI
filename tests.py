@@ -1,5 +1,8 @@
 import unittest, os, tempfile
 from core import *
+import core
+from unittest.mock import patch
+import json
 
 
 class Check(unittest.TestCase):
@@ -87,6 +90,35 @@ class Check(unittest.TestCase):
             db.c.statement,
             "CREATE TABLE IF NOT EXISTS supplyshield.ss_chunks (id TEXT)",
         )
+
+    def test_semantic_case_history_has_cited_structured_source(self):
+        body = analyse(self.db, "PO-104", 7)
+        body["selected"] = {"vendor": "Safa Textiles"}
+        body["resolution"] = {
+            "supplier": "Safa Textiles",
+            "quantity": 1500,
+            "arrival": "2026-12-24",
+            "cost": 250000,
+            "evidence": "private supplier contact details",
+        }
+        self.db.add(
+            "cases", "SS-HISTORY", body["po"], "Resolved", 1,
+            json.dumps(body), now(),
+        )
+        self.db.c.commit()
+        with patch("core._vector_matches") as search:
+            search.return_value = [
+                {"offer": "case:SS-HISTORY", "distance": 0.12, "chunk": "history"}
+            ]
+            found = vector_past_cases(
+                self.db, "SS-CURRENT", body, object(), limit=3
+            )
+        self.assertEqual(found[0]["case"], "SS-HISTORY")
+        self.assertEqual(found[0]["supplier"], "Safa Textiles")
+        documents = search.call_args.args[1]
+        self.assertIn("case:SS-HISTORY", documents)
+        self.assertIn("shortage 1500", documents["case:SS-HISTORY"])
+        self.assertNotIn("private supplier contact details", documents["case:SS-HISTORY"])
 
 
 if __name__ == "__main__":
