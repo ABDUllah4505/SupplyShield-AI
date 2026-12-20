@@ -627,6 +627,38 @@ elif S.page == "Case":
                 if not S.get("sandbox") and st.button("Record manual handoff"):
                     b["handoff"]=True
                     save(c,"Approved",b,"Manager reported manual handoff • delivery unverified")
+                recipient = st.text_input(
+                    "Verified supplier recipient",
+                    value=b.get("recipient",""),
+                    key="recipient-"+c["id"],
+                    disabled=S.get("sandbox",False),
+                )
+                if recipient:
+                    b["recipient"]=recipient.strip()
+                if not S.get("sandbox") and recipient and st.button("Send approved communication"):
+                    if not approval_ok(db,b):
+                        st.error("Approval expired. Recheck the quote before sending.")
+                        st.stop()
+                    try:
+                        result=send_communication(
+                            b["channel"], recipient, b["draft"],
+                            {
+                                "TWILIO_ACCOUNT_SID": setting("TWILIO_ACCOUNT_SID"),
+                                "TWILIO_AUTH_TOKEN": setting("TWILIO_AUTH_TOKEN"),
+                                "TWILIO_FROM_NUMBER": setting("TWILIO_FROM_NUMBER"),
+                                "SMTP_HOST": setting("SMTP_HOST"),
+                                "SMTP_PORT": setting("SMTP_PORT"),
+                                "SMTP_USER": setting("SMTP_USER"),
+                                "SMTP_PASSWORD": setting("SMTP_PASSWORD"),
+                                "SMTP_FROM": setting("SMTP_FROM"),
+                            },
+                        )
+                    except Exception as exc:
+                        st.error("Communication not sent. " + str(exc))
+                        st.stop()
+                    b["handoff"]=True
+                    b["delivery"]=result
+                    save(c,"Approved",b,"Approved communication sent • "+result["provider"])
             else:
                 st.success("Manual handoff recorded • delivery unverified")
                 st.stop()

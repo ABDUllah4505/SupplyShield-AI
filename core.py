@@ -1,10 +1,14 @@
 from datetime import datetime, timezone, timedelta, date
 from pathlib import Path
 import sqlite3, json, os, uuid, re, urllib.request, math
+import urllib.parse
 import pandas as pd
 from fractions import Fraction
 from contextlib import contextmanager
 from typing import NamedTuple
+import base64
+import smtplib
+from email.message import EmailMessage
 
 BASE = date(2026, 12, 19)
 
@@ -19,6 +23,86 @@ def now():
 
 def money(n):
     return f"PKR {n:,}"
+
+
+def migrate_postgres(db):
+    """Create the app tables and optional vector index only in an explicitly selected database."""
+    if not db.pg:
+        raise ValueError("PostgreSQL configuration is not active.")
+    db.q("CREATE SCHEMA IF NOT EXISTS supplyshield")
+    db.q("SET search_path TO supplyshield, extensions")
+    for statement in Path("schema.sql").read_text().split(";"):
+        if statement.strip():
+            db.q(statement)
+    db.c.commit()
+    try:
+        db.q("CREATE EXTENSION IF NOT EXISTS vector WITH SCHEMA extensions")
+        db.c.commit()
+    except Exception:
+        db.c.rollback()
+    db.q(
+        "CREATE TABLE IF NOT EXISTS ss_chunks "
+        "(offer TEXT, digest TEXT, n INTEGER, chunk TEXT, "
+        "embedding extensions.vector(384), PRIMARY KEY(offer,digest,n))"
+    )
+    db.c.commit()
+    return True
+
+
+def send_communication(channel, recipient, text, config):
+    """Send an approved communication through a configured provider, never in practice mode."""
+    channel = str(channel).strip()
+    recipient = str(recipient or "").strip()
+    text = str(text or "").strip()
+    if not recipient:
+        raise ValueError("Verified supplier recipient is required.")
+    if not text:
+        raise ValueError("Communication text is required.")
+
+    if channel in ("SMS", "WhatsApp"):
+        sid = str(config.get("TWILIO_ACCOUNT_SID") or "").strip()
+        token = str(config.get("TWILIO_AUTH_TOKEN") or "").strip()
+        from_number = str(config.get("TWILIO_FROM_NUMBER") or "").strip()
+        if not sid or not token or not from_number:
+            raise ValueError("Twilio messaging credentials are not configured.")
+        if channel == "WhatsApp":
+            recipient = recipient if recipient.startswith("whatsapp:") else "whatsapp:" + recipient
+            sender = from_number if from_number.startswith("whatsapp:") else "whatsapp:" + from_number
+        else:
+            sender = from_number
+        form = urllib.parse.urlencode({"From": sender, "To": recipient, "Body": text})
+        request = urllib.request.Request(
+            f"https://api.twilio.com/2010-04-01/Accounts/{sid}/Messages.json",
+            data=form.encode(),
+            method="POST",
+        )
+        credentials = base64.b64encode((sid + ":" + token).encode()).decode()
+        request.add_header("Authorization", "Basic " + credentials)
+        with urllib.request.urlopen(request, timeout=30) as response:
+            result = json.loads(response.read().decode())
+        sid = result.get("sid") or result.get("message") or "sent"
+        return {"provider": "Twilio", "provider_id": sid, "status": "sent"}
+
+    if channel == "Email":
+        host = str(config.get("SMTP_HOST") or "").strip()
+        user = str(config.get("SMTP_USER") or "").strip()
+        password = str(config.get("SMTP_PASSWORD") or "").strip()
+        port = int(config.get("SMTP_PORT") or 587)
+        if not host or not recipient:
+            raise ValueError("SMTP host and verified recipient are required.")
+        message = EmailMessage()
+        message["From"] = str(config.get("SMTP_FROM") or user or "").strip()
+        message["To"] = recipient
+        message["Subject"] = "SupplyShield approved supplier confirmation"
+        message.set_content(text)
+        with smtplib.SMTP(host, port, timeout=30) as smtp:
+            smtp.starttls()
+            if user:
+                smtp.login(user, password)
+            smtp.send_message(message)
+        return {"provider": "SMTP", "provider_id": recipient, "status": "sent"}
+
+    raise ValueError("Channel is not supported for real sending.")
 
 
 class DB:

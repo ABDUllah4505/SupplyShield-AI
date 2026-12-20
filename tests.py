@@ -53,6 +53,12 @@ class Check(unittest.TestCase):
             "select name from sqlite_master where type='table' and name='ss_activity'"
         ))
 
+    def test_real_send_requires_recipient_and_config(self):
+        with self.assertRaises(ValueError):
+            send_communication("SMS", "", "Approved text", {})
+        with self.assertRaises(ValueError):
+            send_communication("SMS", "+923001234567", "Approved text", {})
+
 
 if __name__ == "__main__":
     unittest.main()
