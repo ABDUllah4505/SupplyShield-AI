@@ -210,6 +210,22 @@ if S.page=="System checks":
             if not health["pgvector_extension"] or not health["semantic_table"]:
                 st.warning("Relational storage is separate from semantic retrieval; pgvector is not fully ready.")
             st.write("pgvector extension schema", health["pgvector_schema"] or "Not installed")
+            if setting("MIGRATE_DATABASE", "off").lower() == "on":
+                if st.button("Retry idempotent Supabase setup"):
+                    try:
+                        S.db_migration_report = migrate_postgres(db)
+                        db.seed()
+                    except Exception as exc:
+                        db.c.rollback()
+                        code = getattr(exc, "sqlstate", None) or type(exc).__name__
+                        st.error("Supabase setup failed (" + code + "). Check database permissions.")
+                    else:
+                        if S.db_migration_report.get("vector"):
+                            st.success("Supabase schema and pgvector table are ready.")
+                        else:
+                            code = S.db_migration_report.get("vector_error") or "vector unavailable"
+                            st.warning("Relational setup completed; pgvector setup failed (" + code + ").")
+                        st.rerun()
             if (
                 health["pgvector_extension"]
                 and health["semantic_table"]
