@@ -52,7 +52,7 @@ else:
         st.stop()
 if "init" not in S:
     if db.pg and setting("MIGRATE_DATABASE","off").lower()=="on":
-        migrate_postgres(db)
+        S.db_migration_report = migrate_postgres(db)
     db.seed()
     S.init = True
 S.setdefault("page", "Overview")
@@ -136,6 +136,8 @@ with st.sidebar:
         + "  /  "
         + ("Postgres" if db.pg else "SQLite")
     )
+    if S.get("db_migration_report") and not S.db_migration_report.get("vector"):
+        st.warning("PostgreSQL tables initialized; pgvector semantic retrieval is unavailable.")
     if st.button("Exit practice" if S.get("sandbox") else "Start practice"):
         lab=not S.get("sandbox")
         S.clear()
@@ -186,9 +188,23 @@ if S.page=="System checks":
     st.caption("No purchases or supplier messages. Local fixtures are isolated. Groq checks use synthetic text and up to two retries.")
     if st.button("Run checks",type="primary"):
         results=diagnostics()
-        st.subheader(f"{sum(results.values())} / {len(results)} isolated checks passed")
+        health=database_health(db)
+        results["Storage connection"] = health["connected"]
+        if db.pg:
+            results["Supabase core tables"] = health["tables_ready"]
+            results["pgvector extension"] = health["pgvector_extension"]
+            results["pgvector semantic table"] = health["semantic_table"]
+        st.subheader(f"{sum(results.values())} / {len(results)} checks passed")
         st.caption("These check program logic, not expert agreement.")
-        st.write("Workspace storage", "Postgres connected" if db.pg else "SQLite • temporary on Streamlit Cloud")
+        st.write("Workspace storage", health["backend"])
+        if db.pg:
+            if health["missing_tables"]:
+                st.error("Missing Supabase tables: " + ", ".join(health["missing_tables"]))
+            if not health["pgvector_extension"] or not health["semantic_table"]:
+                st.warning("Relational storage is separate from semantic retrieval; pgvector is not fully ready.")
+            st.write("pgvector extension schema", health["pgvector_schema"] or "Not installed")
+        else:
+            st.info("Supabase checks are not run while using SQLite.")
         if key:
             info={}
             result=extract("PO-109 from Indus Loom. All five thousand metres of cotton twill will arrive one week late.",key,model,info)

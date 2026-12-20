@@ -59,6 +59,28 @@ class Check(unittest.TestCase):
         with self.assertRaises(ValueError):
             send_communication("SMS", "+923001234567", "Approved text", {})
 
+    def test_database_health_reports_local_schema(self):
+        health = database_health(self.db)
+        self.assertEqual(health["backend"], "SQLite")
+        self.assertTrue(health["tables_ready"])
+        self.assertEqual(health["missing_tables"], [])
+
+    def test_postgres_queries_qualify_app_tables(self):
+        class FakeConnection:
+            def execute(self, statement, params):
+                self.statement = statement
+                self.params = params
+                return statement
+
+        db = object.__new__(DB)
+        db.pg = True
+        db.c = FakeConnection()
+        db.q("SELECT * FROM ss_cases WHERE id=?", "case")
+        self.assertEqual(
+            db.c.statement,
+            "SELECT * FROM supplyshield.ss_cases WHERE id=%s",
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

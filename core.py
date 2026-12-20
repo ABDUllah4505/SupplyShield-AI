@@ -11,6 +11,9 @@ import smtplib
 from email.message import EmailMessage
 
 BASE = date(2026, 12, 19)
+PG_TABLES = re.compile(
+    r"(?<![\w.])(ss_(?:items|orders|demand|offers|cases|log|projects|activity|chunks))\b"
+)
 
 
 def day(i):
@@ -26,30 +29,97 @@ def money(n):
 
 
 def migrate_postgres(db):
-    """Create the app tables and optional vector index only in an explicitly selected database."""
+    """Create relational tables and report optional pgvector availability."""
     if not db.pg:
         raise ValueError("PostgreSQL configuration is not active.")
     db.q("CREATE SCHEMA IF NOT EXISTS supplyshield")
-    db.q("SET search_path TO supplyshield, extensions")
     for statement in Path("schema.sql").read_text().split(";"):
         if statement.strip():
             db.q(statement)
     db.c.commit()
+
+    extension_schema = None
+    vector_error = None
     try:
         db.q("CREATE EXTENSION IF NOT EXISTS vector WITH SCHEMA extensions")
         db.c.commit()
-    except Exception:
+    except Exception as exc:
         db.c.rollback()
-    try:
-        db.q(
-            "CREATE TABLE IF NOT EXISTS ss_chunks "
-            "(offer TEXT, digest TEXT, n INTEGER, chunk TEXT, "
-            "embedding extensions.vector(384), PRIMARY KEY(offer,digest,n))"
+        vector_error = getattr(exc, "sqlstate", None) or type(exc).__name__
+    extensions = db.rows(
+        "SELECT n.nspname AS schema FROM pg_extension e "
+        "JOIN pg_namespace n ON n.oid=e.extnamespace WHERE e.extname='vector'"
+    )
+    if extensions:
+        extension_schema = extensions[0]["schema"]
+        try:
+            from psycopg import sql
+
+            statement = sql.SQL(
+                "CREATE TABLE IF NOT EXISTS supplyshield.ss_chunks "
+                "(offer TEXT, digest TEXT, n INTEGER, chunk TEXT, "
+                "embedding {}.vector(384), PRIMARY KEY(offer,digest,n))"
+            ).format(sql.Identifier(extension_schema))
+            db.c.execute(statement)
+            db.c.commit()
+            vector_error = None
+        except Exception as exc:
+            db.c.rollback()
+            vector_error = getattr(exc, "sqlstate", None) or type(exc).__name__
+    return {
+        "relational": True,
+        "vector": bool(extension_schema and not vector_error),
+        "vector_schema": extension_schema,
+        "vector_error": vector_error,
+    }
+
+
+def database_health(db):
+    """Return readiness facts without exposing connection details or credentials."""
+    required = {
+        "ss_items", "ss_orders", "ss_demand", "ss_offers", "ss_cases",
+        "ss_log", "ss_projects", "ss_activity",
+    }
+    if db.pg:
+        names = {
+            row["table_name"]
+            for row in db.rows(
+                "SELECT table_name FROM information_schema.tables "
+                "WHERE table_schema='supplyshield' AND table_type='BASE TABLE'"
+            )
+        }
+        extension = db.rows(
+            "SELECT n.nspname AS schema FROM pg_extension e "
+            "JOIN pg_namespace n ON n.oid=e.extnamespace WHERE e.extname='vector'"
         )
-        db.c.commit()
-    except Exception:
-        db.c.rollback()
-    return True
+        vector_column = db.rows(
+            "SELECT EXISTS (SELECT 1 FROM information_schema.columns "
+            "WHERE table_schema='supplyshield' AND table_name='ss_chunks' "
+            "AND column_name='embedding' AND udt_name='vector') AS ready"
+        )
+        return {
+            "backend": "PostgreSQL",
+            "connected": True,
+            "tables_ready": required.issubset(names),
+            "missing_tables": sorted(required - names),
+            "pgvector_extension": bool(extension),
+            "pgvector_schema": extension[0]["schema"] if extension else None,
+            "semantic_table": bool(names.intersection({"ss_chunks"}))
+            and bool(vector_column and vector_column[0]["ready"]),
+        }
+    names = {
+        row["name"]
+        for row in db.rows("SELECT name FROM sqlite_master WHERE type='table'")
+    }
+    return {
+        "backend": "SQLite",
+        "connected": True,
+        "tables_ready": required.issubset(names),
+        "missing_tables": sorted(required - names),
+        "pgvector_extension": False,
+        "pgvector_schema": None,
+        "semantic_table": False,
+    }
 
 
 def send_communication(channel, recipient, text, config):
@@ -125,7 +195,9 @@ class DB:
             self.c.execute("pragma foreign_keys=on")
 
     def q(self, s, *params):
-        return self.c.execute(s.replace("?", "%s") if self.pg else s, params)
+        if self.pg:
+            s = PG_TABLES.sub(r"supplyshield.\1", s.replace("?", "%s"))
+        return self.c.execute(s, params)
 
     def rows(self, s, *a):
         return [dict(r) for r in self.q(s, *a).fetchall()]
@@ -500,9 +572,21 @@ def retrieve(r, query):
 
 def vector_terms(db,offer,query,encoder):
     import hashlib
+    from psycopg import sql
+    extension = db.rows(
+        "SELECT n.nspname AS schema FROM pg_extension e "
+        "JOIN pg_namespace n ON n.oid=e.extnamespace WHERE e.extname='vector'"
+    )
+    if not extension:
+        raise RuntimeError("pgvector extension is not available.")
     chunks=[x.strip() for x in offer["terms"].split(". ") if x.strip()]
     digest=hashlib.sha256(offer["terms"].encode()).hexdigest()
     with db.c.transaction():
+        db.c.execute(
+            sql.SQL("SET LOCAL search_path TO supplyshield, {}, public").format(
+                sql.Identifier(extension[0]["schema"])
+            )
+        )
         db.q("CREATE TABLE IF NOT EXISTS ss_chunks (offer TEXT, digest TEXT, n INT, chunk TEXT, embedding vector(384), PRIMARY KEY(offer,digest,n))")
         if not db.rows("SELECT n FROM ss_chunks WHERE offer=? AND digest=?",offer["id"],digest):
             for i,(line,v) in enumerate(zip(chunks,encoder.encode(chunks))):
