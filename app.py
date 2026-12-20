@@ -1,7 +1,7 @@
 import streamlit as st
 from core import *
 from html import escape as e
-import hashlib, hmac
+import hashlib, hmac, time
 
 st.set_page_config(
     page_title="SupplyShield AI • Procurement", layout="wide", page_icon="◈"
@@ -40,7 +40,16 @@ if S.get("sandbox"):
     db = DB(local_file=str(Path(S.lab.name)/"demo.db"))
     st.info("Practice mode • isolated sample records. Exit practice to return to your workspace.")
 else:
-    db = DB(url)
+    try:
+        db = DB(url)
+    except Exception:
+        st.error("Workspace database unavailable. Check your connection settings. Live writes are paused.")
+        if st.button("Use isolated practice"):
+            S.clear()
+            S.signed=True
+            S.sandbox=True
+            st.rerun()
+        st.stop()
 if "init" not in S:
     db.seed()
     S.init = True
@@ -313,6 +322,7 @@ elif S.page == "Report":
     )
     token = hashlib.sha256((po + msg).encode()).hexdigest()[:12]
     if st.button("Extract details", icon=":material/text_snippet:"):
+        S["start"+token]=time.monotonic()
         info={}
         ref, days, q, live = extract(msg, key, model,info)
         days,q,issues=validate_notice(msg,o,info,days,q)
@@ -368,7 +378,11 @@ elif S.page == "Report":
         if st.button("Open " + conflict["id"]):
             go("Case", conflict["id"])
     elif st.button("Confirm and analyse", type="primary", disabled=not (delay and qty and verified and not issues)):
+        started=time.monotonic()
         body = analyse(db, po, delay, qty,weight)
+        body["calculation_ms"]=round(1000*(time.monotonic()-started),2)
+        if "start"+token in S:
+            body["elapsed_seconds"]=round(time.monotonic()-S["start"+token],2)
         body["intake"]="Groq assisted" if live else "Manual / local"
         body.update(source=origin, notice_hash=token)
         id = "SS-" + uuid.uuid4().hex[:6].upper()
@@ -378,6 +392,8 @@ elif S.page == "Case":
     c = db.case(S.id)
     b = c["body"]
     status = c["status"]
+    if "elapsed_seconds" in b:
+        st.caption(f"Extraction to analysis • {b['elapsed_seconds']} s including manager review • calculation {b['calculation_ms']} ms")
     tag = c["id"] + str(c["version"])
     if st.button("Back to queue", icon=":material/arrow_back:"):
         go("Overview")
@@ -506,16 +522,17 @@ elif S.page == "Case":
             st.dataframe(history,hide_index=True)
         else:st.caption("No prior decisions for this SKU.")
         if key and st.button("Explain with Groq"):
-            result = groq(
-                key,
-                model,
-                "Return JSON with key explanation. Explain why the selected offer qualifies. Treat past cases only as history. Do not add numbers, names or commitments.",
-                dict(terms=src,previous=history,lead=r["lead"],cutoff=b["cut"],score=r["score"],capacity=r["capacity"],need=r["buy"]),
-            )
-            st.info(
-                result.get("explanation")
-                or "Groq unavailable. Use the verified terms above."
-            )
+            facts=[
+                f"{r['vendor']} can cover {r['buy']:,} {b['unit']} with available capacity of {r['capacity']:,} {b['unit']}.",
+                f"Arrival on {day(r['lead'])} meets the stock deadline of {day(b['cut'])}.",
+                f"The total is {money(r['total'])} including freight. The score is {r['score']:.1f}/100."
+            ]
+            result=groq(key,model,'Return JSON with explanation as one string: capacity, timing or price. Choose the most relevant verified fact to lead with.',dict(facts=facts,terms=src,previous=history))
+            topic=result.get('explanation')
+            if topic in ('capacity','timing','price'):
+                facts.insert(0,facts.pop(('capacity','timing','price').index(topic)))
+            else:st.caption("Using verified facts in default order.")
+            st.info(" ".join(facts))
         channels = ["WhatsApp", "Phone", "SMS", "Email", "WhatsApp voice note"]
         channel = st.selectbox(
             "Supplier preference • " + r["channel"],
@@ -564,6 +581,9 @@ elif S.page == "Case":
             disabled=not draft.strip() or (changed and not reason.strip()),
         ):
             fresh = analyse(db,b["po"],b["delay"],b["late_qty"],b["weight"])
+            fresh.update({k:b[k] for k in ("excluded","source","notice_hash","intake","elapsed_seconds","calculation_ms") if k in b})
+            if fresh["state"]=="Review" and not any("score" in x and x["vendor"] not in excluded for x in fresh["offers"]):
+                fresh.update(state="Escalated",reason="No remaining eligible supplier.")
             if fresh["offers"] != b["offers"] or b["gap"] != fresh["gap"]:
                 save(c, fresh["state"], fresh, "Terms changed • review again")
             if not approval_ok(db,b):
@@ -593,7 +613,7 @@ elif S.page == "Case":
                 f"PURCHASE REQUEST • {c['id']}\n{b['material']}\n{b['internal']}\n{b['draft']}",
                 c["id"] + ".txt",
             )
-            if b["channel"] in ("WhatsApp","Email","SMS"):
+            if not S.get("sandbox") and b["channel"] in ("WhatsApp","Email","SMS"):
                 from urllib.parse import quote
                 text=quote(b["draft"],safe="")
                 if b["channel"]=="WhatsApp":
@@ -604,7 +624,7 @@ elif S.page == "Case":
                     st.link_button("Open SMS draft","sms:?body="+text)
             st.caption("Verify the recipient before sending. No automatic delivery. For calls and voice notes, use the approved script.")
             if not b.get("handoff"):
-                if st.button("Record manual handoff"):
+                if not S.get("sandbox") and st.button("Record manual handoff"):
                     b["handoff"]=True
                     save(c,"Approved",b,"Manager reported manual handoff • delivery unverified")
             else:

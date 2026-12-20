@@ -562,7 +562,7 @@ def templates(b,r,lang):
 
 def approval_ok(db,b):
     r=b.get("selected")
-    if not r or b.get("language") not in ("English","Roman Urdu","Urdu"):return False
+    if not r or r.get("vendor") in b.get("excluded",[]) or b.get("language") not in ("English","Roman Urdu","Urdu"):return False
     fresh=analyse(db,b['po'],b['delay'],b['late_qty'],b['weight'])
     return (fresh['state']=='Review' and r in fresh['offers'] and 'score' in r
             and all(fresh[k]==b[k] for k in ('gap','cut','offers','material','unit','affected','path'))

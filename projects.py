@@ -738,10 +738,12 @@ def render(db, key, model, practice):
                 o["received"] = o["buy"]
                 o["status"] = "Received"
                 save(p, o["po"] + " received • allocated to production")
+            st.session_state.setdefault("n"+k,outstanding)
+            st.session_state.setdefault("d"+k,3)
             n = st.number_input(
-                "Affected units", 1, outstanding, outstanding, key="n" + k
+                "Affected units", 1, outstanding, key="n" + k
             )
-            d = st.number_input("Delay in days", 1, 365, 3, key="d" + k)
+            d = st.number_input("Delay in days", 1, 365, key="d" + k)
             st.write(
                 "Revised arrival",
                 day(o["arrival"] + d),
