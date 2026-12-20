@@ -51,6 +51,8 @@ else:
             st.rerun()
         st.stop()
 if "init" not in S:
+    if db.pg and setting("MIGRATE_DATABASE","off").lower()=="on":
+        migrate_postgres(db)
     db.seed()
     S.init = True
 S.setdefault("page", "Overview")
