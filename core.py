@@ -40,12 +40,15 @@ def migrate_postgres(db):
         db.c.commit()
     except Exception:
         db.c.rollback()
-    db.q(
-        "CREATE TABLE IF NOT EXISTS ss_chunks "
-        "(offer TEXT, digest TEXT, n INTEGER, chunk TEXT, "
-        "embedding extensions.vector(384), PRIMARY KEY(offer,digest,n))"
-    )
-    db.c.commit()
+    try:
+        db.q(
+            "CREATE TABLE IF NOT EXISTS ss_chunks "
+            "(offer TEXT, digest TEXT, n INTEGER, chunk TEXT, "
+            "embedding extensions.vector(384), PRIMARY KEY(offer,digest,n))"
+        )
+        db.c.commit()
+    except Exception:
+        db.c.rollback()
     return True
 
 
