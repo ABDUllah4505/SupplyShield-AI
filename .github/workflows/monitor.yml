@@ -29,6 +29,10 @@ jobs:
             echo "ready=false" >> "$GITHUB_OUTPUT"
             echo "::notice::Scheduled monitoring is disabled; set MONITORING_ENABLED=true to opt in."
           elif [ -z "$MONITOR_DATABASE_URL" ] || [ -z "$SMTP_HOST" ] || [ -z "$SMTP_USER" ] || [ -z "$SMTP_PASSWORD" ]; then
+            if [ "$GITHUB_EVENT_NAME" = "workflow_dispatch" ]; then
+              echo "::error::Manual monitor run requires MONITOR_DATABASE_URL, SMTP_HOST, SMTP_USER, and SMTP_PASSWORD Actions secrets."
+              exit 1
+            fi
             echo "ready=false" >> "$GITHUB_OUTPUT"
             echo "::notice::Monitoring is not configured; no database or email actions were taken."
           else
