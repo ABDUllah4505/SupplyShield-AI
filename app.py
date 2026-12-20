@@ -17,6 +17,13 @@ def setting(k, default=""):
         return os.getenv(k, default)
 
 
+@st.cache_resource
+def sentence_encoder():
+    from sentence_transformers import SentenceTransformer
+
+    return SentenceTransformer("sentence-transformers/all-MiniLM-L6-v2")
+
+
 key = setting("GROQ_API_KEY")
 model = setting("GROQ_MODEL", "llama-3.3-70b-versatile")
 url = setting("DATABASE_URL")
@@ -203,6 +210,27 @@ if S.page=="System checks":
             if not health["pgvector_extension"] or not health["semantic_table"]:
                 st.warning("Relational storage is separate from semantic retrieval; pgvector is not fully ready.")
             st.write("pgvector extension schema", health["pgvector_schema"] or "Not installed")
+            if (
+                health["pgvector_extension"]
+                and health["semantic_table"]
+                and setting("VECTOR_SEARCH") == "on"
+                and st.button("Test live semantic retrieval")
+            ):
+                offers = db.rows("SELECT * FROM ss_offers ORDER BY id LIMIT 1")
+                try:
+                    if not offers:
+                        raise ValueError("No supplier terms are available to test.")
+                    retrieved = vector_terms(
+                        db, offers[0], "minimum shipment delivery confirmation",
+                        sentence_encoder(),
+                    )
+                    results["Live semantic retrieval"] = bool(retrieved.strip())
+                    st.success("Semantic retrieval returned source text.")
+                    st.caption(retrieved)
+                except Exception as exc:
+                    db.c.rollback()
+                    results["Live semantic retrieval"] = False
+                    st.error("Semantic retrieval failed: " + type(exc).__name__)
         else:
             st.info("Supabase checks are not run while using SQLite.")
         if key:
@@ -522,12 +550,8 @@ elif S.page == "Case":
         )
         src = retrieve(r, "minimum shipment delivery confirmation")
         if db.pg and setting("VECTOR_SEARCH") == "on":
-            @st.cache_resource
-            def encoder():
-                from sentence_transformers import SentenceTransformer
-                return SentenceTransformer("sentence-transformers/all-MiniLM-L6-v2")
             try:
-                src = vector_terms(db, r, "minimum shipment delivery confirmation", encoder())
+                src = vector_terms(db, r, "minimum shipment delivery confirmation", sentence_encoder())
             except Exception:
                 db.c.rollback()
                 st.caption("Semantic search unavailable • using local text retrieval")
