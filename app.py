@@ -302,8 +302,11 @@ if S.page=="System checks":
         try:
             verify_smtp(smtp_config)
         except Exception as exc:
-            code = getattr(exc, "smtp_code", None) or getattr(exc, "sqlstate", None) or type(exc).__name__
-            st.error("SMTP authentication failed (" + str(code) + "). Check Gmail App Password and Secrets.")
+            if isinstance(exc, (ValueError, ConnectionError)):
+                st.error(str(exc))
+            else:
+                code = getattr(exc, "smtp_code", None) or type(exc).__name__
+                st.error("SMTP verification failed (" + str(code) + "). Check Gmail SMTP settings.")
         else:
             st.success("Gmail SMTP authentication passed. No email was sent.")
     if st.button("Run checks",type="primary"):

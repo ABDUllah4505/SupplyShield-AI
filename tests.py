@@ -70,9 +70,10 @@ class Check(unittest.TestCase):
             "SMTP_PASSWORD": "app-password",
         }
         with patch("core.smtplib.SMTP") as smtp_factory:
-            smtp = smtp_factory.return_value.__enter__.return_value
+            smtp = smtp_factory.return_value
             result = verify_smtp(config)
         self.assertEqual(result["status"], "authenticated")
+        smtp.connect.assert_called_once_with("smtp.example.test", 587)
         smtp.starttls.assert_called_once()
         smtp.login.assert_called_once_with("manager@example.test", "app-password")
         smtp.send_message.assert_not_called()
@@ -80,6 +81,17 @@ class Check(unittest.TestCase):
     def test_smtp_verification_requires_credentials(self):
         with self.assertRaises(ValueError):
             verify_smtp({"SMTP_HOST": "smtp.example.test"})
+
+    def test_smtp_disconnect_reports_stage_without_secrets(self):
+        with patch("core.smtplib.SMTP") as smtp_factory:
+            smtp_factory.return_value.connect.side_effect = smtplib.SMTPServerDisconnected()
+            with self.assertRaisesRegex(ConnectionError, "server connection"):
+                verify_smtp({
+                    "SMTP_HOST": "smtp.example.test",
+                    "SMTP_PORT": 587,
+                    "SMTP_USER": "manager@example.test",
+                    "SMTP_PASSWORD": "never-display-this",
+                })
 
     def test_database_health_reports_local_schema(self):
         health = database_health(self.db)

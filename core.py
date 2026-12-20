@@ -193,9 +193,40 @@ def verify_smtp(config):
         raise ValueError("SMTP host, Gmail address and App Password are required.")
     if not 1 <= port <= 65535:
         raise ValueError("SMTP_PORT must be between 1 and 65535.")
-    with smtplib.SMTP(host, port, timeout=15) as smtp:
+    smtp = smtplib.SMTP(timeout=15)
+    stage = "server connection"
+    try:
+        smtp.connect(host, port)
+        stage = "STARTTLS negotiation"
+        smtp.ehlo()
         smtp.starttls()
+        smtp.ehlo()
+        stage = "Gmail authentication"
         smtp.login(user, password)
+    except smtplib.SMTPAuthenticationError as exc:
+        code = getattr(exc, "smtp_code", None)
+        raise ValueError(
+            "Gmail rejected the credentials"
+            + (f" (SMTP {code})" if code else "")
+            + ". Use a current Google App Password."
+        ) from None
+    except smtplib.SMTPServerDisconnected:
+        raise ConnectionError(
+            f"SMTP server disconnected during {stage}. Check host/port and whether the app host allows outbound SMTP."
+        ) from None
+    except (TimeoutError, OSError):
+        raise ConnectionError(
+            f"Could not reach the SMTP server during {stage}. The hosting network may block outbound SMTP."
+        ) from None
+    except smtplib.SMTPException as exc:
+        code = getattr(exc, "smtp_code", None)
+        raise ConnectionError(
+            f"SMTP error during {stage}"
+            + (f" (SMTP {code})" if code else "")
+            + ". Check the Gmail SMTP settings."
+        ) from None
+    finally:
+        smtp.close()
     return {"provider": "SMTP", "status": "authenticated"}
 
 
