@@ -82,6 +82,22 @@ class Check(unittest.TestCase):
         with self.assertRaises(ValueError):
             verify_smtp({"SMTP_HOST": "smtp.example.test"})
 
+    def test_smtp_delivery_test_only_targets_configured_manager(self):
+        config = {
+            "SMTP_HOST": "smtp.example.test",
+            "SMTP_PORT": 587,
+            "SMTP_USER": "manager@example.test",
+            "SMTP_PASSWORD": "app-password",
+        }
+        with patch("core.smtplib.SMTP") as smtp_factory:
+            smtp = smtp_factory.return_value.__enter__.return_value
+            result = send_smtp_test(config)
+        self.assertEqual(result["status"], "accepted")
+        message = smtp.send_message.call_args.args[0]
+        self.assertEqual(message["To"], "manager@example.test")
+        self.assertEqual(message["Subject"], "SupplyShield SMTP delivery test")
+        self.assertIn("No supplier was contacted", message.get_content())
+
     def test_smtp_disconnect_reports_stage_without_secrets(self):
         with patch("core.smtplib.SMTP") as smtp_factory:
             smtp_factory.return_value.connect.side_effect = smtplib.SMTPServerDisconnected()

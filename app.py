@@ -309,6 +309,17 @@ if S.page=="System checks":
                 st.error("SMTP verification failed (" + str(code) + "). Check Gmail SMTP settings.")
         else:
             st.success("Gmail SMTP authentication passed. No email was sent.")
+    if st.button("Send test email to configured Gmail account"):
+        try:
+                send_smtp_test(smtp_config)
+        except Exception as exc:
+                if isinstance(exc, (ValueError, ConnectionError)):
+                    st.error("Test email was not accepted. " + str(exc))
+                else:
+                    code = getattr(exc, "smtp_code", None) or type(exc).__name__
+                    st.error("Test email was not accepted (" + str(code) + ").")
+        else:
+                st.success("Test email accepted by Gmail SMTP. Check inbox/spam; no supplier was contacted.")
     if st.button("Run checks",type="primary"):
         results=diagnostics()
         results["Storage connection"] = health["connected"]

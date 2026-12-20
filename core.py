@@ -168,7 +168,9 @@ def send_communication(channel, recipient, text, config):
         message = EmailMessage()
         message["From"] = str(config.get("SMTP_FROM") or user or "").strip()
         message["To"] = recipient
-        message["Subject"] = "SupplyShield approved supplier confirmation"
+        message["Subject"] = str(
+            config.get("SMTP_SUBJECT") or "SupplyShield approved supplier confirmation"
+        )
         message.set_content(text)
         with smtplib.SMTP(host, port, timeout=30) as smtp:
             smtp.starttls()
@@ -178,6 +180,21 @@ def send_communication(channel, recipient, text, config):
         return {"provider": "SMTP", "provider_id": recipient, "status": "sent"}
 
     raise ValueError("Channel is not supported for real sending.")
+
+
+def send_smtp_test(config):
+    """Send an explicitly requested test only to the configured manager mailbox."""
+    user = str(config.get("SMTP_USER") or "").strip()
+    if not user:
+        raise ValueError("SMTP_USER is required for the delivery test.")
+    send_communication(
+        "Email",
+        user,
+        "This is a SupplyShield SMTP delivery test requested by the manager. "
+        "No supplier was contacted and no purchase request was sent.",
+        {**config, "SMTP_SUBJECT": "SupplyShield SMTP delivery test"},
+    )
+    return {"provider": "SMTP", "status": "accepted"}
 
 
 def verify_smtp(config):
